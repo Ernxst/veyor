@@ -143,8 +143,13 @@ not any one factory's domain, so core ships it (`@veyorhq/core/backlog`):
   with the id/dependency-integrity rules.
 
 The operations are structural — generic over the consumer's item type — so
-core never dictates a schema vendor; `ItemFields` is spread into the
-consumer's own schema:
+core never dictates a schema vendor. Vendor-specific `ItemFields` fragments
+ship per vendor, mirroring the existing schema-adapter entry points:
+`@veyorhq/core/backlog` is vendor-free (structural `Item<Extra>` type, one
+source of truth for the status literals, all operations);
+`@veyorhq/core/backlog/{effect,valibot,typebox}` each export that vendor's
+composable field fragment. Consumers on other vendors hand-write the five
+documented fields — the ops accept anything structurally conforming:
 
 ```ts
 const Item = Schema.Struct({
