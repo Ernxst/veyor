@@ -1,0 +1,114 @@
+// @effect-diagnostics asyncFunction:off globalTimers:off
+import { actor } from "@veyorhq/core";
+import type { Task } from "@veyorhq/core";
+import { schema } from "@veyorhq/core/schema/effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import type { ChildProcess } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/unstable/process";
+import { describe, expect, it } from "vitest";
+import type { ClaudeOptions } from "./claude.ts";
+import { claude } from "./claude.ts";
+
+/**
+ * Mirrors `claude.ts`'s private `InternalClaudeOptions` shape locally so
+ * this test can reach the `__services` seam without a cast — `claude.ts`
+ * doesn't export that type, since it's deliberately absent from the
+ * documented `ClaudeOptions` contract.
+ */
+interface ClaudeOptionsWithServices extends ClaudeOptions {
+  readonly __services?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
+}
+
+/**
+ * Drives `claude()` entirely through a scripted `ChildProcessSpawner`, with
+ * no real `claude` CLI installed — proving the shared `runProcess` test seam
+ * (`process.ts`'s `services` layer) works across a package boundary. Reached
+ * via the internal, undocumented `__services` option (see `claude.ts`).
+ */
+function fakeSpawner(stdoutLines: readonly string[]): {
+  readonly layer: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
+  readonly commands: ChildProcess.StandardCommand[];
+} {
+  const commands: ChildProcess.StandardCommand[] = [];
+  const encoder = new TextEncoder();
+
+  const spawn: Parameters<typeof ChildProcessSpawner.make>[0] = (command) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        // `claude()` always spawns via `ChildProcess.make`, which only ever produces a `StandardCommand`.
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+        commands.push(command as ChildProcess.StandardCommand);
+        return ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          isRunning: Effect.succeed(true),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: Stream.succeed(encoder.encode(stdoutLines.join("\n"))),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        });
+      }),
+      () => Effect.void
+    );
+
+  return {
+    layer: Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, ChildProcessSpawner.make(spawn)),
+    commands,
+  };
+}
+
+const Output = schema(Schema.Struct({ outcome: Schema.Literal("done") }));
+const Reviewer = actor("reviewer", { input: schema(Schema.Struct({})), output: Output });
+
+function taskInput(report: (detail: string, data?: unknown) => void): Task.Input<unknown, object> {
+  return {
+    context: undefined,
+    input: {},
+    meta: { retryCount: 0 },
+    signal: new AbortController().signal,
+    report,
+  };
+}
+
+describe("claude (scripted spawner lifecycle)", () => {
+  it("narrates a stream-json session and extracts/validates the structured output", async () => {
+    const session = fakeSpawner([
+      JSON.stringify({
+        type: "assistant",
+        message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "x.ts" } }] },
+      }),
+      JSON.stringify({
+        type: "user",
+        message: { content: [{ type: "tool_result", is_error: false }] },
+      }),
+      JSON.stringify({
+        type: "result",
+        is_error: false,
+        structured_output: { outcome: "done" },
+        usage: { input_tokens: 1200, output_tokens: 340 },
+        total_cost_usd: 0.0123,
+      }),
+    ]);
+
+    const reports: string[] = [];
+    const options: ClaudeOptionsWithServices = { model: "claude-test", __services: session.layer };
+    const ReviewerImpl = claude(Reviewer, options);
+
+    const result = await ReviewerImpl.run(taskInput((detail) => reports.push(detail)));
+
+    expect(result).toStrictEqual({ outcome: "done" });
+    expect(reports).toContainEqual("tool: Read (x.ts)");
+    expect(reports).toContainEqual("tool done");
+    expect(reports).toContainEqual("usage: 1.2k in / 340 out tokens ($0.0123)");
+    expect(session.commands).toHaveLength(1);
+    expect(session.commands[0]?.command).toBe("claude");
+  });
+});

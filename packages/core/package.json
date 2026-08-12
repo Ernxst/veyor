@@ -42,6 +42,7 @@
   "exports": {
     ".": "./dist/index.js",
     "./actors": "./dist/actors.js",
+    "./actors/process": "./dist/actors/process.js",
     "./schema": "./dist/schema/index.js",
     "./schema/effect": "./dist/schema/effect.js",
     "./schema/typebox": "./dist/schema/typebox.js",

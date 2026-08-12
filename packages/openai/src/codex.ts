@@ -1,13 +1,15 @@
 import { NodeServices } from "@effect/platform-node";
 import type { Actor } from "@veyorhq/core";
-import type { Worker, WorkerOptions } from "@veyorhq/core/actors";
-import { WorkerExecutionError, WorkerOutputError, WorkerTimeoutError } from "@veyorhq/core/actors";
+import type { Worker, WorkerOptions, WorkerTimeoutError } from "@veyorhq/core/actors";
+import { WorkerExecutionError, WorkerOutputError } from "@veyorhq/core/actors";
+import { runProcess } from "@veyorhq/core/actors/process";
 import { getJsonSchema } from "@veyorhq/core/schema";
 import { JsonParse, JsonStringify } from "@veyorhq/core/schema/effect";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import type * as PlatformError from "effect/PlatformError";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/unstable/process";
 
 /** Options for {@link codex}. */
 export interface CodexOptions extends WorkerOptions {
@@ -52,6 +54,33 @@ interface CodexStreamEvent {
   readonly type: string;
   readonly item?: CodexItem;
   readonly usage?: CodexUsage;
+}
+
+/**
+ * Normalizes whatever `runProcess`'s returned promise rejects with into a
+ * typed failure: already-tagged errors (`WorkerExecutionError` /
+ * `WorkerOutputError` / `WorkerTimeoutError` / `PlatformError`) pass through
+ * unchanged so `_tag`-based matching upstream still works; the synthesized
+ * `signal`-aborted `Error` (untagged) becomes a `WorkerExecutionError` with
+ * the same message, since `Effect.tryPromise`'s `catch` must return a typed
+ * failure rather than a bare `Error`.
+ */
+function toWorkerFailure(
+  actor: string,
+  cause: unknown
+): WorkerExecutionError | WorkerOutputError | WorkerTimeoutError | PlatformError.PlatformError {
+  if (typeof cause === "object" && cause !== null && "_tag" in cause) {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- narrowed to an already-tagged failure by the `_tag` check above; `runProcess` only ever produces one of these tags (or the untagged `Error` handled below).
+    return cause as
+      | WorkerExecutionError
+      | WorkerOutputError
+      | WorkerTimeoutError
+      | PlatformError.PlatformError;
+  }
+  return WorkerExecutionError({
+    actor,
+    detail: cause instanceof Error ? cause.message : String(cause),
+  });
 }
 
 type ReportFn = (detail: string, data?: unknown) => void;
@@ -219,9 +248,12 @@ export const codex: Worker<CodexOptions> = (<A extends Actor.Any>(
   return {
     ...actor,
     run(task) {
+      // The temporary directory must outlive the spawned `codex` process (its schema file is read
+      // at process start, its output file after exit), so its scope wraps the whole flow — spawning
+      // included, via `runProcess` called as a Promise-returning boundary from inside this Effect —
+      // rather than being handed to `runProcess` itself, whose own scope only covers the process.
       const program = Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
         yield* Effect.logDebug(`[codex][${options.model}] Creating temporary directory`);
         const directory = yield* fs.makeTempDirectoryScoped({ prefix: "veyor-codex-" });
@@ -243,35 +275,51 @@ export const codex: Worker<CodexOptions> = (<A extends Actor.Any>(
           .join("\n\n");
 
         const args = buildCodexArgs(options, schemaFile, outputFile);
-
         yield* Effect.logDebug(`[codex][${options.model}] args: ${args.join(" ")}`);
         args.push(prompt);
 
-        const handle = yield* spawner.spawn(ChildProcess.make("codex", args, { cwd: options.cwd }));
-
         // Mutated by the stdout fiber below as `codex exec --json` events arrive; read only after
-        // the `Effect.all` join, so there is no concurrent access.
+        // the `Effect.all` join inside `use`, so there is no concurrent access.
         const throttle = { lastTextReportAt: 0 };
 
-        const [, stderr, exitCode] = yield* Effect.all(
-          [
-            handle.stdout.pipe(
-              Stream.decodeText,
-              Stream.splitLines,
-              Stream.runForEach((line) =>
-                Effect.sync(() => processCodexLine(line, task.report, throttle))
-              )
-            ),
-            handle.stderr.pipe(Stream.decodeText, Stream.mkString),
-            handle.exitCode,
-          ],
-          { concurrency: "unbounded" }
-        );
+        yield* Effect.tryPromise({
+          try: () =>
+            runProcess({
+              actor: actor.name,
+              argv: ["codex", ...args] as [string, ...string[]],
+              cwd: options.cwd,
+              timeoutMs: options.timeoutMs,
+              signal: task.signal,
+              use: (process) =>
+                Effect.gen(function* () {
+                  const handleLine = (line: string): Effect.Effect<void> =>
+                    Effect.sync(() => processCodexLine(line, task.report, throttle));
 
-        if (exitCode !== ChildProcessSpawner.ExitCode(0)) {
-          return yield* Effect.fail(WorkerExecutionError({ actor: actor.name, exitCode, stderr }));
-        }
+                  const [, stderr, exitCode] = yield* Effect.all(
+                    [
+                      process.stdout.pipe(
+                        Stream.decodeText,
+                        Stream.splitLines,
+                        Stream.runForEach(handleLine)
+                      ),
+                      process.stderr.pipe(Stream.decodeText, Stream.mkString),
+                      process.exitCode,
+                    ],
+                    { concurrency: "unbounded" }
+                  );
 
+                  if (exitCode !== ChildProcessSpawner.ExitCode(0)) {
+                    return yield* Effect.fail(
+                      WorkerExecutionError({ actor: actor.name, exitCode, stderr })
+                    );
+                  }
+                }),
+            }),
+          catch: (cause: unknown) => toWorkerFailure(actor.name, cause),
+        });
+
+        // `runProcess` succeeded — the temp directory (and the output file `codex` wrote into it)
+        // is still open, since this scope wraps both the process's lifetime and this read.
         const result = yield* fs.readFileString(outputFile).pipe(
           Effect.flatMap((rawJson) =>
             JsonParse(rawJson).pipe(
@@ -294,21 +342,7 @@ export const codex: Worker<CodexOptions> = (<A extends Actor.Any>(
         );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
-      // `Effect.timeout*` interrupts the source effect on expiry, which closes the scope above and
-      // kills the spawned child process via its `acquireRelease` finalizer — the same mechanism that
-      // already kills the process when `task.signal` aborts (handled by `runPromise`'s `signal` option).
-      const timeoutMs = options.timeoutMs;
-      const bounded =
-        timeoutMs === undefined
-          ? program
-          : program.pipe(
-              Effect.timeoutOrElse({
-                duration: timeoutMs,
-                orElse: () => Effect.fail(WorkerTimeoutError({ actor: actor.name, timeoutMs })),
-              })
-            );
-
-      return Effect.runPromise(bounded, { signal: task.signal });
+      return Effect.runPromise(program, { signal: task.signal });
     },
   };
 }) as Worker<CodexOptions>;

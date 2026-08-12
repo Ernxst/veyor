@@ -1,13 +1,14 @@
-import { NodeServices } from "@effect/platform-node";
 import type { Actor } from "@veyorhq/core";
 import type { Worker, WorkerOptions } from "@veyorhq/core/actors";
-import { WorkerExecutionError, WorkerOutputError, WorkerTimeoutError } from "@veyorhq/core/actors";
+import { WorkerExecutionError, WorkerOutputError } from "@veyorhq/core/actors";
+import { runProcess } from "@veyorhq/core/actors/process";
 import { getJsonSchema } from "@veyorhq/core/schema";
 import { JsonParse, JsonStringify } from "@veyorhq/core/schema/effect";
 import * as Effect from "effect/Effect";
+import type * as Layer from "effect/Layer";
 import type * as PlatformError from "effect/PlatformError";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/unstable/process";
 
 /** Options for {@link claude}. */
 export interface ClaudeOptions extends WorkerOptions {
@@ -324,6 +325,19 @@ function reportUsage(
  * const ReviewerImpl = reviewWorker(Reviewer, { instructions: "..." });
  * ```
  */
+/**
+ * A test-only seam, deliberately absent from the documented {@link
+ * ClaudeOptions} contract: a layer providing `ChildProcessSpawner` (and
+ * anything else `runProcess`'s `use` callback needs) to drive `claude()`
+ * entirely through a scripted spawner, with no real CLI installed. Reached
+ * via an undocumented `__services` property rather than a new exported
+ * symbol, since every named export of this module is part of the package's
+ * published `"./claude"` subpath.
+ */
+interface InternalClaudeOptions extends ClaudeOptions {
+  readonly __services?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
+}
+
 export const claude: Worker<ClaudeOptions> = (<A extends Actor.Any>(
   actor: A,
   options: ClaudeOptions
@@ -334,66 +348,62 @@ export const claude: Worker<ClaudeOptions> = (<A extends Actor.Any>(
   return {
     ...actor,
     run(task) {
-      const program = Effect.gen(function* () {
-        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const prepared = Effect.runPromise(
+        Effect.gen(function* () {
+          const jsonSchema = json["~standard"].jsonSchema.output({ target: "draft-07" });
+          const schema = yield* JsonStringify(jsonSchema);
+          const input = yield* JsonStringify(task);
+          const prompt = ["Complete the following assignment.", input].join("\n\n");
 
-        const jsonSchema = json["~standard"].jsonSchema.output({ target: "draft-07" });
-        const schema = yield* JsonStringify(jsonSchema);
-        const input = yield* JsonStringify(task);
-        const prompt = ["Complete the following assignment.", input].join("\n\n");
+          const args = buildClaudeArgs(options, schema);
+          yield* Effect.logDebug(`[claude][${options.model}] args: ${args.join(" ")}`);
+          args.push(prompt);
+          return args;
+        })
+      );
 
-        const args = buildClaudeArgs(options, schema);
-        yield* Effect.logDebug(`[claude][${options.model}] args: ${args.join(" ")}`);
-        args.push(prompt);
+      return prepared.then((args) =>
+        runProcess({
+          actor: actor.name,
+          argv: ["claude", ...args] as [string, ...string[]],
+          cwd: options.cwd,
+          timeoutMs: options.timeoutMs,
+          signal: task.signal,
+          services: (options as InternalClaudeOptions).__services,
+          use: (process) =>
+            Effect.gen(function* () {
+              const [resultEvent, stderr, exitCode] = yield* Effect.all(
+                [
+                  streamResultEvent(process.stdout, task.report),
+                  process.stderr.pipe(Stream.decodeText, Stream.mkString),
+                  process.exitCode,
+                ],
+                { concurrency: "unbounded" }
+              );
 
-        const handle = yield* spawner.spawn(
-          ChildProcess.make("claude", args, { cwd: options.cwd })
-        );
+              if (exitCode !== ChildProcessSpawner.ExitCode(0)) {
+                return yield* Effect.fail(
+                  WorkerExecutionError({ actor: actor.name, exitCode, stderr })
+                );
+              }
 
-        const [resultEvent, stderr, exitCode] = yield* Effect.all(
-          [
-            streamResultEvent(handle.stdout, task.report),
-            handle.stderr.pipe(Stream.decodeText, Stream.mkString),
-            handle.exitCode,
-          ],
-          { concurrency: "unbounded" }
-        );
+              const envelope = yield* extractResultEnvelope(resultEvent, actor.name);
+              reportUsage(envelope, task.report);
+              if (envelope.is_error === true) {
+                return yield* Effect.fail(
+                  WorkerExecutionError({
+                    actor: actor.name,
+                    exitCode: null,
+                    stderr: String(envelope.result),
+                  })
+                );
+              }
 
-        if (exitCode !== ChildProcessSpawner.ExitCode(0)) {
-          return yield* Effect.fail(WorkerExecutionError({ actor: actor.name, exitCode, stderr }));
-        }
-
-        const envelope = yield* extractResultEnvelope(resultEvent, actor.name);
-        reportUsage(envelope, task.report);
-        if (envelope.is_error === true) {
-          return yield* Effect.fail(
-            WorkerExecutionError({
-              actor: actor.name,
-              exitCode: null,
-              stderr: String(envelope.result),
-            })
-          );
-        }
-
-        const raw = yield* extractRawOutput(envelope, actor.name);
-        return yield* validateActorOutput(output, raw, actor.name);
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
-
-      // `Effect.timeout*` interrupts the source effect on expiry, which closes the scope above and
-      // kills the spawned child process via its `acquireRelease` finalizer — the same mechanism that
-      // already kills the process when `task.signal` aborts (handled by `runPromise`'s `signal` option).
-      const timeoutMs = options.timeoutMs;
-      const bounded =
-        timeoutMs === undefined
-          ? program
-          : program.pipe(
-              Effect.timeoutOrElse({
-                duration: timeoutMs,
-                orElse: () => Effect.fail(WorkerTimeoutError({ actor: actor.name, timeoutMs })),
-              })
-            );
-
-      return Effect.runPromise(bounded, { signal: task.signal });
+              const raw = yield* extractRawOutput(envelope, actor.name);
+              return yield* validateActorOutput(output, raw, actor.name);
+            }),
+        })
+      );
     },
   };
 }) as Worker<ClaudeOptions>;

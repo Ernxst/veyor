@@ -1,13 +1,13 @@
-import { NodeServices } from "@effect/platform-node";
 import type { Actor } from "@veyorhq/core";
 import type { Worker, WorkerOptions } from "@veyorhq/core/actors";
-import { WorkerExecutionError, WorkerOutputError, WorkerTimeoutError } from "@veyorhq/core/actors";
+import { WorkerExecutionError, WorkerOutputError } from "@veyorhq/core/actors";
+import { runProcess } from "@veyorhq/core/actors/process";
 import { getJsonSchema } from "@veyorhq/core/schema";
 import { JsonParse, JsonStringify } from "@veyorhq/core/schema/effect";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcessSpawner } from "effect/unstable/process";
 
 /** Options for {@link opencode}. */
 export interface OpencodeOptions extends WorkerOptions {
@@ -51,86 +51,85 @@ export const opencode: Worker<OpencodeOptions> = (<A extends Actor.Any>(
   return {
     ...actor,
     run(task) {
-      const program = Effect.gen(function* () {
-        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const clock = yield* Clock.Clock;
+      const prepared = Effect.runPromise(
+        Effect.gen(function* () {
+          const jsonSchema = json["~standard"].jsonSchema.output({ target: "draft-07" });
+          const schema = yield* JsonStringify(jsonSchema);
+          const input = yield* JsonStringify(task);
+          const prompt = [
+            options.instructions,
+            "Complete the following assignment.",
+            input,
+            "Respond with ONLY a single JSON object that validates against this JSON Schema — no prose, no markdown fences:",
+            schema,
+          ]
+            .filter(Boolean)
+            .join("\n\n");
 
-        const jsonSchema = json["~standard"].jsonSchema.output({ target: "draft-07" });
-        const schema = yield* JsonStringify(jsonSchema);
-        const input = yield* JsonStringify(task);
-        const prompt = [
-          options.instructions,
-          "Complete the following assignment.",
-          input,
-          "Respond with ONLY a single JSON object that validates against this JSON Schema — no prose, no markdown fences:",
-          schema,
-        ]
-          .filter(Boolean)
-          .join("\n\n");
+          return buildOpencodeArgs(options, prompt);
+        })
+      );
 
-        const args = buildOpencodeArgs(options, prompt);
+      return prepared.then((argv) =>
+        runProcess({
+          actor: actor.name,
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `buildOpencodeArgs` always returns `["run", ...]`, never empty.
+          argv: argv as [string, ...string[]],
+          cwd: options.cwd,
+          // opencode merges piped stdin into the prompt and waits for EOF, so
+          // an open stdin pipe would hang the run — close it explicitly.
+          stdin: "ignore",
+          timeoutMs: options.timeoutMs,
+          signal: task.signal,
+          use: (process) =>
+            Effect.gen(function* () {
+              const clock = yield* Clock.Clock;
 
-        // opencode merges piped stdin into the prompt and waits for EOF, so
-        // an open stdin pipe would hang the run — close it explicitly.
-        const handle = yield* spawner.spawn(
-          ChildProcess.make("opencode", args, { cwd: options.cwd, stdin: "ignore" })
-        );
+              // --format json emits one JSON event per line as the run progresses
+              // (step/tool/text events) rather than buffering formatted output —
+              // narrate it live and collect the assistant's text parts for the
+              // final contract extraction below.
+              const narrator = createNarrator(task.report, clock);
+              const handleLine = (line: string): Effect.Effect<void> =>
+                Effect.sync(() => onStdoutLine(line, narrator.onEvent));
 
-        // --format json emits one JSON event per line as the run progresses
-        // (step/tool/text events) rather than buffering formatted output —
-        // narrate it live and collect the assistant's text parts for the
-        // final contract extraction below.
-        const narrator = createNarrator(task.report, clock);
+              const [, stderr, exitCode] = yield* Effect.all(
+                [
+                  process.stdout.pipe(
+                    Stream.decodeText,
+                    Stream.splitLines,
+                    Stream.runForEach(handleLine)
+                  ),
+                  process.stderr.pipe(Stream.decodeText, Stream.mkString),
+                  process.exitCode,
+                ],
+                { concurrency: "unbounded" }
+              );
 
-        const [, stderr, exitCode] = yield* Effect.all(
-          [
-            handle.stdout.pipe(
-              Stream.decodeText,
-              Stream.splitLines,
-              Stream.runForEach((line) => Effect.sync(() => onStdoutLine(line, narrator.onEvent)))
-            ),
-            handle.stderr.pipe(Stream.decodeText, Stream.mkString),
-            handle.exitCode,
-          ],
-          { concurrency: "unbounded" }
-        );
+              if (exitCode !== ChildProcessSpawner.ExitCode(0)) {
+                return yield* Effect.fail(
+                  WorkerExecutionError({ actor: actor.name, exitCode, stderr })
+                );
+              }
 
-        if (exitCode !== ChildProcessSpawner.ExitCode(0)) {
-          return yield* Effect.fail(WorkerExecutionError({ actor: actor.name, exitCode, stderr }));
-        }
+              const raw = yield* JsonParse(extractJson(narrator.textParts.join(""))).pipe(
+                Effect.mapError((cause) =>
+                  WorkerOutputError({ actor: actor.name, phase: "parse", cause })
+                )
+              );
 
-        const raw = yield* JsonParse(extractJson(narrator.textParts.join(""))).pipe(
-          Effect.mapError((cause) =>
-            WorkerOutputError({ actor: actor.name, phase: "parse", cause })
-          )
-        );
+              const result = yield* Effect.tryPromise({
+                try: () => Promise.resolve(output["~standard"].validate(raw)),
+                catch: (cause) => WorkerOutputError({ actor: actor.name, phase: "parse", cause }),
+              });
 
-        const result = yield* Effect.tryPromise({
-          try: () => Promise.resolve(output["~standard"].validate(raw)),
-          catch: (cause) => WorkerOutputError({ actor: actor.name, phase: "parse", cause }),
-        });
-
-        if (result.issues === undefined) return result.value;
-        return yield* Effect.fail(
-          WorkerOutputError({ actor: actor.name, phase: "validation", cause: result.issues })
-        );
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
-
-      const timeoutMs = options.timeoutMs;
-      const bounded =
-        timeoutMs === undefined
-          ? program
-          : program.pipe(
-              Effect.timeoutOrElse({
-                duration: timeoutMs,
-                orElse: () => Effect.fail(WorkerTimeoutError({ actor: actor.name, timeoutMs })),
-              })
-            );
-
-      // The child is killed on scope finalization whenever this fiber is
-      // interrupted — by `task.signal` aborting (below) or by the ceiling
-      // timeout above interrupting the source effect.
-      return Effect.runPromise(bounded, { signal: task.signal });
+              if (result.issues === undefined) return result.value;
+              return yield* Effect.fail(
+                WorkerOutputError({ actor: actor.name, phase: "validation", cause: result.issues })
+              );
+            }),
+        })
+      );
     },
   };
 }) as Worker<OpencodeOptions>;

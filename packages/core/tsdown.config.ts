@@ -4,6 +4,7 @@ export default defineConfig({
   entry: {
     index: "src/index.ts",
     actors: "src/actors/index.ts",
+    "actors/process": "src/actors/process.ts",
     "schema/*": "src/lib/schema/*.ts",
   },
   platform: "neutral",
