@@ -17,6 +17,7 @@ import * as Schema from "effect/Schema";
 import { TestConsole } from "effect/testing";
 import { Command } from "effect/unstable/cli";
 import { defineConfig } from "../config.ts";
+import { resolveConfig } from "../resolved.ts";
 import { makeInspect } from "./inspect.ts";
 import { makeRun } from "./run.ts";
 import { makeSimulate } from "./simulate.ts";
@@ -104,7 +105,7 @@ describe("veyor run", () => {
   it.effect("lifts args by schema kind, applies defaults, and reports the sink", () =>
     Effect.gen(function* () {
       const { out } = yield* exec(
-        Command.runWith(makeRun(config), version)(["ship it", "--budget", "5"])
+        Command.runWith(makeRun(resolveConfig(config)), version)(["ship it", "--budget", "5"])
       );
 
       expect(parsed(out)).toStrictEqual({
@@ -123,7 +124,10 @@ describe("veyor run", () => {
       });
 
       const { out } = yield* exec(
-        Command.runWith(makeRun(selectionConfig), version)(["ship it", "--assembly", "rejected"])
+        Command.runWith(
+          makeRun(resolveConfig(selectionConfig)),
+          version
+        )(["ship it", "--assembly", "rejected"])
       );
 
       expect(parsed(out)).toMatchObject({ task: "rejected" });
@@ -135,7 +139,7 @@ describe("veyor simulate", () => {
   it.effect("tallies sinks across runs", () =>
     Effect.gen(function* () {
       const { out } = yield* exec(
-        Command.runWith(makeSimulate(config), version)(["ship it", "--runs", "3"])
+        Command.runWith(makeSimulate(resolveConfig(config)), version)(["ship it", "--runs", "3"])
       );
 
       expect(parsed(out)).toStrictEqual({
@@ -170,7 +174,7 @@ describe("veyor simulate", () => {
 
       const { out } = yield* exec(
         Command.runWith(
-          makeSimulate(simulationConfig),
+          makeSimulate(resolveConfig(simulationConfig)),
           version
         )(["ship it", "--runs", "4", "--seed", "10"])
       );
@@ -195,7 +199,7 @@ describe("veyor simulate", () => {
 describe("veyor inspect", () => {
   it.effect("prints stations and transitions", () =>
     Effect.gen(function* () {
-      const { out } = yield* exec(Command.runWith(makeInspect(config), version)([]));
+      const { out } = yield* exec(Command.runWith(makeInspect(resolveConfig(config)), version)([]));
 
       expect(out.join("\n")).toContain("test-factory");
       expect(out.join("\n")).toContain("→ done on shipped");
@@ -204,7 +208,9 @@ describe("veyor inspect", () => {
 
   it.effect("emits a mermaid diagram", () =>
     Effect.gen(function* () {
-      const { out } = yield* exec(Command.runWith(makeInspect(config), version)(["--mermaid"]));
+      const { out } = yield* exec(
+        Command.runWith(makeInspect(resolveConfig(config)), version)(["--mermaid"])
+      );
 
       expect(out.join("\n")).toContain("stateDiagram-v2");
       expect(out.join("\n")).toContain("work --> done : shipped");

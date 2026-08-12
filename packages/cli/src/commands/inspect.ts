@@ -1,9 +1,11 @@
 import { isSink, type Machine, type Task } from "@veyorhq/core";
 import { Console, Effect, Option } from "effect";
 import { Command, Flag } from "effect/unstable/cli";
-import { blueprintOf, type VeyorConfig } from "../config.ts";
+import type { ResolvedConfig } from "../resolved.ts";
 
-export function makeInspect(config: VeyorConfig) {
+export function makeInspect(resolved: ResolvedConfig) {
+  const { machine } = resolved;
+
   return Command.make(
     "inspect",
     {
@@ -14,7 +16,6 @@ export function makeInspect(config: VeyorConfig) {
     },
     ({ mermaid }) =>
       Effect.gen(function* () {
-        const machine = blueprintOf(config);
         const lines =
           Option.getOrUndefined(mermaid) === true ? toMermaid(machine) : toText(machine);
         yield* Console.log(lines.join("\n"));

@@ -101,24 +101,3 @@ export function defineConfig<const A extends Assemblies>(
 ): VeyorConfig {
   return config;
 }
-
-/** The machine definition every assembly of a config implements. */
-export function blueprintOf(config: VeyorConfig): Machine.Any {
-  const assembly = Object.values(config.assemblies).at(0);
-  if (assembly === undefined) {
-    throw new Error("veyor.config: declare at least one assembly.");
-  }
-
-  return (typeof assembly === "function" ? assembly(0) : assembly).def;
-}
-
-/**
- * The seeded assembly `veyor simulate` defaults to — defined only when
- * exactly one assembly is seed-parameterized.
- */
-export function soleSeededName(config: VeyorConfig): string | undefined {
-  const seeded = Object.entries(config.assemblies).filter(
-    ([, assembly]) => typeof assembly === "function"
-  );
-  return seeded.length === 1 ? seeded[0]?.[0] : undefined;
-}

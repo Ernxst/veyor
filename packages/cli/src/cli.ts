@@ -10,6 +10,7 @@ import { makeRun } from "./commands/run.ts";
 import { makeSimulate } from "./commands/simulate.ts";
 import type { VeyorConfig } from "./config.ts";
 import { loadConfig } from "./load.ts";
+import { resolveConfig } from "./resolved.ts";
 
 function buildCli(config: VeyorConfig | undefined) {
   if (config === undefined) {
@@ -23,15 +24,18 @@ function buildCli(config: VeyorConfig | undefined) {
     );
   }
 
+  const resolved = resolveConfig(config);
+
   return Command.make("veyor").pipe(
     Command.withDescription(
-      [config.name, config.description].filter((part) => part !== undefined).join(" — ") ||
-        "Run typed workflow factories."
+      [resolved.config.name, resolved.config.description]
+        .filter((part) => part !== undefined)
+        .join(" — ") || "Run typed workflow factories."
     ),
     Command.withSubcommands([
-      makeRun(config),
-      makeSimulate(config),
-      makeInspect(config),
+      makeRun(resolved),
+      makeSimulate(resolved),
+      makeInspect(resolved),
       makeInit(),
     ])
   );

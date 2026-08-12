@@ -1,21 +1,18 @@
 import type { Machine } from "@veyorhq/core";
 import { Console, Effect, Option, type Cause, type Result } from "effect";
 import { Command, Flag } from "effect/unstable/cli";
-import { blueprintOf, soleSeededName, type Assembly, type VeyorConfig } from "../config.ts";
+import type { Assembly, VeyorConfig } from "../config.ts";
 import { kindAt, propertyNames, type Kind } from "../jsonschema.ts";
-import { buildArgs, type BuiltArg } from "../lift.ts";
+import type { BuiltArg } from "../lift.ts";
+import type { ResolvedConfig } from "../resolved.ts";
 import { decodeContext, errorMessage, resolveAssembly, usageFail } from "./common.ts";
 
-export function makeSimulate(config: VeyorConfig) {
-  const machine = blueprintOf(config);
-  const jsonSchema = machine.contract.Context["~standard"].jsonSchema.input({
-    target: "draft-2020-12",
-  });
-  const built = buildArgs(config, jsonSchema);
+export function makeSimulate(resolved: ResolvedConfig) {
+  const { config, machine, built, jsonSchema, seededName } = resolved;
   const numericFields = propertyNames(jsonSchema).filter((name) =>
     isNumericKind(kindAt(jsonSchema, [name]))
   );
-  const setup: SimulateSetup = { config, machine, built, numericFields };
+  const setup: SimulateSetup = { config, machine, built, numericFields, seededName };
 
   return Command.make(
     "simulate",
@@ -51,6 +48,7 @@ interface SimulateSetup {
   readonly machine: Machine.Any;
   readonly built: readonly BuiltArg[];
   readonly numericFields: readonly string[];
+  readonly seededName: string | undefined;
 }
 
 interface SimulateInput {
@@ -58,11 +56,11 @@ interface SimulateInput {
 }
 
 function handler(setup: SimulateSetup, input: SimulateInput): Effect.Effect<void> {
-  const { config, machine, built, numericFields } = setup;
+  const { config, machine, built, numericFields, seededName } = setup;
   return Effect.gen(function* () {
     // Defaulting to run's assembly would fire real workers; the seeded one is the
     // only safe implicit choice, and only when it is unambiguous.
-    const resolved = resolveAssembly(config, asOption(input.assembly), soleSeededName(config));
+    const resolved = resolveAssembly(config, asOption(input.assembly), seededName);
     if (resolved instanceof Error) return yield* usageFail([resolved.message]);
 
     const values = Object.fromEntries(built.map((arg) => [arg.id, asOption(input[arg.id])]));

@@ -1,19 +1,15 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- record/resume persistence is the runtime edge
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { textObserver, type Machine } from "@veyorhq/core";
 import { Console, Effect, Option, type Cause, type Result } from "effect";
 import * as Schema from "effect/Schema";
 import { Command, Flag } from "effect/unstable/cli";
-import { blueprintOf, type Assembly, type VeyorConfig } from "../config.ts";
-import { buildArgs, UsageError, type BuiltArg } from "../lift.ts";
+import type { Assembly, VeyorConfig } from "../config.ts";
+import { UsageError, type BuiltArg } from "../lift.ts";
+import { readRecord, teeToRecord, timestampedEventLine } from "../record.ts";
+import type { ResolvedConfig } from "../resolved.ts";
 import { decodeContext, errorMessage, resolveAssembly, usageFail } from "./common.ts";
 
-export function makeRun(config: VeyorConfig) {
-  const machine = blueprintOf(config);
-  const jsonSchema = machine.contract.Context["~standard"].jsonSchema.input({
-    target: "draft-2020-12",
-  });
-  const built = buildArgs(config, jsonSchema);
+export function makeRun(resolved: ResolvedConfig) {
+  const { config, machine, built } = resolved;
 
   const command = Command.make(
     "run",
@@ -95,14 +91,8 @@ function handleResume(target: {
 }): Effect.Effect<void> {
   const { config, machine, input, resolved, resumePath } = target;
   return Effect.gen(function* () {
-    const record = readRecord(resumePath);
+    const record = readRecord(resumePath, machine);
     if (Schema.is(UsageError)(record)) return yield* usageFail([record.message]);
-    if (record.machineId !== machine.id) {
-      return yield* usageFail([
-        `--resume ${resumePath}: record is for machine "${record.machineId}", ` +
-          `but this command runs "${machine.id}".`,
-      ]);
-    }
 
     yield* runAndReport(config, machine, input, {
       resolved,
@@ -315,76 +305,4 @@ function ndjsonObserver(event: Machine.RunEvent): void {
 
 function toArray(value: string | readonly string[]): readonly string[] {
   return typeof value === "string" ? [value] : value;
-}
-
-/** A RunEvent as one JSON line, with an `at` epoch-ms field and errors serialized to messages. */
-function timestampedEventLine(event: Machine.RunEvent): string {
-  const serializable =
-    event.type === "error" ? { ...event, error: errorMessage(event.error) } : event;
-  const at = performance.timeOrigin + performance.now();
-  return JSON.stringify({ ...serializable, at });
-}
-
-/**
- * Writes the record header synchronously before the run starts (the decoded
- * context, so a resume needs no other input), then returns an observer that
- * tees each event — appended synchronously, since crash safety is the point
- * of `--record` — while still forwarding to `base`.
- */
-function teeToRecord(
-  path: string,
-  machine: Machine.Any,
-  context: unknown,
-  base: (event: Machine.RunEvent) => void
-): (event: Machine.RunEvent) => void {
-  const header = { type: "record" as const, machine: machine.id, context };
-  writeFileSync(path, `${JSON.stringify(header)}\n`);
-  return (event) => {
-    appendFileSync(path, `${timestampedEventLine(event)}\n`);
-    base(event);
-  };
-}
-
-interface ParsedRecord {
-  readonly machineId: string;
-  readonly context: unknown;
-  readonly events: readonly Machine.RunEvent[];
-}
-
-/** Reads and parses an NDJSON record written by `--record`, for `--resume`. */
-function readRecord(path: string): ParsedRecord | UsageError {
-  try {
-    const text = readFileSync(path, "utf8");
-    return parseRecord(path, text);
-  } catch (error) {
-    return new UsageError({ message: `--resume ${path}: ${errorMessage(error)}` });
-  }
-}
-
-function parseRecord(path: string, text: string): ParsedRecord | UsageError {
-  const lines = text.split("\n").filter((line) => line.trim().length > 0);
-  const [headerLine, ...eventLines] = lines;
-  if (headerLine === undefined) {
-    return new UsageError({ message: `--resume ${path}: empty record file.` });
-  }
-
-  try {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- boundary parse, shape checked below
-    const header = JSON.parse(headerLine) as {
-      type?: unknown;
-      machine?: unknown;
-      context?: unknown;
-    };
-    if (header.type !== "record" || typeof header.machine !== "string") {
-      return new UsageError({ message: `--resume ${path}: first line is not a record header.` });
-    }
-    const events = eventLines.map(
-      (line) =>
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- boundary parse of our own recorded events
-        JSON.parse(line) as Machine.RunEvent
-    );
-    return { machineId: header.machine, context: header.context, events };
-  } catch (error) {
-    return new UsageError({ message: `--resume ${path}: ${errorMessage(error)}` });
-  }
 }
