@@ -478,6 +478,7 @@ function planning<A extends PlanActor>(options: {
       files: context.input.files,
       decisions: context.decisions,
       backlog: context.backlog,
+      brief: context.brief,
     }),
     update: ({ context, output }) => {
       const integrated = context.backlog.filter((item) => item.status === "integrated");
@@ -494,6 +495,7 @@ function planning<A extends PlanActor>(options: {
       return {
         ...rest,
         backlog: [...integrated, ...planned],
+        brief: output.brief ?? context.brief,
         planVersion: context.planVersion + 1,
         attempts: 0,
         itemSpend: 0,
@@ -512,6 +514,7 @@ function implementation<A extends ImplementationActor>(
     input: (context) => ({
       item: Schema.currentItem(context),
       decisions: context.decisions,
+      brief: context.brief,
     }),
     update: ({ context, output }) => {
       const charged = Schema.chargeItem(context);
@@ -524,7 +527,10 @@ function implementation<A extends ImplementationActor>(
   };
 }
 
-/** Spend meters model-grade work; a deterministic gate review is free. */
+/**
+ * Spend meters model-grade work; a deterministic gate review is free. No
+ * brief here: reviewers stay independent of the planner's worldview by design.
+ */
 function review<A extends ReviewActor>(options: {
   metered: boolean;
   when?: Assignment.Options<A>["when"];

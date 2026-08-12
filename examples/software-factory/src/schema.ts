@@ -128,6 +128,13 @@ const ReviewHistory = Schema.Array(
 
 const Decisions = Schema.Array(Schema.Struct({ question: Schema.String, answer: Schema.String }));
 
+/**
+ * Durable, non-obvious repository facts — build/test commands, layout,
+ * conventions, constraints — recorded by the planner so later invocations
+ * and replans don't re-derive them.
+ */
+const Brief = Schema.Array(Schema.String);
+
 // --- Machine context ---------------------------------------------------------
 
 const ContextStruct = Schema.Struct({
@@ -154,6 +161,7 @@ const ContextStruct = Schema.Struct({
   spend: Schema.Finite.pipe(Schema.withDecodingDefaultKey(Effect.succeed(0))),
   spendBudget: Schema.Finite.pipe(Schema.withDecodingDefaultKey(Effect.succeed(25))),
   decisions: Decisions.pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
+  brief: Brief.pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
   reviewHistory: ReviewHistory.pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
 });
 
@@ -186,11 +194,14 @@ export const PlanRequest = Schema.Struct({
   decisions: Decisions,
   /** Non-empty on a replan; integrated items must be preserved. */
   backlog: Schema.Array(Item),
+  brief: Brief,
 });
 
 export const Plan = Schema.Struct({
   outcome: Schema.Literal("planned"),
   backlog: Schema.Array(PlannedItem),
+  /** The full revised brief; absent means keep the existing one. */
+  brief: Schema.optionalKey(Brief),
 });
 
 export const SelectRequest = Schema.Struct({
@@ -206,6 +217,7 @@ export const Selection = Schema.Union([
 export const ImplementationAssignment = Schema.Struct({
   item: Item,
   decisions: Decisions,
+  brief: Brief,
 });
 
 export const ImplementationOutput = Schema.Union([

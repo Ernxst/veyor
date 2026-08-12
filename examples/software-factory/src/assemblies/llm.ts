@@ -13,6 +13,16 @@ ambiguous in a way only the user can resolve, report blocked with the question; 
 conflicts with the plan, report a contradiction. Do not expand scope or certify completion.
 `;
 
+// Discovery-heavy workers get a fresh agent per invocation, so the working
+// directory is the only thing that persists — this instruction turns it into
+// a durable scratchpad instead of re-deriving the repository every call.
+const workspaceNotes = `
+Before exploring, read \`.veyor/notes.md\` in the working directory if it exists. After
+finishing, record non-obvious learnings there — one line each, corrections and confirmed
+approaches alike. Revise or delete notes that turned out wrong. Keep the file out of
+deliverable commits.
+`;
+
 // Claude workers share dontAsk permission; effort is the only per-role knob.
 // Codex tiers escalate by model and effort; the implementer ladder runs
 // spark xhigh -> luna max -> sol xhigh while the factory earns its keep.
@@ -49,7 +59,12 @@ independent items with explicit acceptance criteria, dependencies, complexity, a
 Do not emit an item smaller than its ceremony: batch related trivial changes into one item.
 On a replan, preserve the intent of integrated items and revise only what the evidence
 invalidates. Do not implement, review, or claim completion.
-`,
+
+Record durable, non-obvious repository facts — build and test commands, layout, conventions,
+constraints — in \`brief\`. Return the full revised brief; drop facts that evidence
+invalidated. On a replan, trust the brief and the backlog as your starting map instead of
+re-deriving the repository from scratch.
+${workspaceNotes}`,
   }),
 
   // Scheduling, integration, and the free floors of planning, verification,
@@ -61,9 +76,13 @@ invalidates. Do not implement, review, or claim completion.
   policy.AutoAcceptance,
 
   // Execution: harder items and repeated failure escalate to more capable workers.
-  sparkXhigh(actors.TrivialImplementer, { instructions: implementerInstructions }),
-  lunaMax(actors.Implementer, { instructions: implementerInstructions }),
-  solXhigh(actors.SeniorImplementer, { instructions: implementerInstructions }),
+  sparkXhigh(actors.TrivialImplementer, {
+    instructions: `${implementerInstructions}${workspaceNotes}`,
+  }),
+  lunaMax(actors.Implementer, { instructions: `${implementerInstructions}${workspaceNotes}` }),
+  solXhigh(actors.SeniorImplementer, {
+    instructions: `${implementerInstructions}${workspaceNotes}`,
+  }),
 
   // Independent evaluation — the reviewer scales with the stakes. Trivial
   // low-risk items get the deterministic quality gate (a real delivery
@@ -96,7 +115,7 @@ Apply only the accepted findings while preserving unaffected decisions and work.
 If evidence shows a finding invalidates the item's approach rather than requiring a local
 correction, report a contradiction instead of patching around it. If a finding cannot be
 resolved without a user-owned decision, report blocked with the question.
-`,
+${workspaceNotes}`,
   }),
 
   // Verification certifies the whole delivery, once, against the plan.
