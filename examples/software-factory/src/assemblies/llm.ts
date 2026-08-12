@@ -20,11 +20,6 @@ const fable5Xhigh = claude.preset({
   effort: "xhigh",
   permissionMode: "dontAsk",
 });
-const fable5High = claude.preset({
-  model: "claude-fable-5",
-  effort: "high",
-  permissionMode: "dontAsk",
-});
 const sonnet5High = claude.preset({
   model: "claude-sonnet-5",
   effort: "high",
@@ -113,7 +108,7 @@ Do not repair missing work.
   }),
 
   // Model repair and recovery
-  fable5High(actors.Triage, {
+  opus5Xhigh(actors.Triage, {
     instructions: `
 Diagnose why progress stopped and classify the repair: respecify the failing item
 (fix-item, with a revised objective), split it into smaller fragments, defer it so the
