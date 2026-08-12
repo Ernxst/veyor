@@ -2,7 +2,7 @@ import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { getJsonSchema, type VeyorSchema } from "../lib/schema/index.ts";
 import { Kind, Meta } from "../lib/types.ts";
 import type { Actor } from "./actor.ts";
-import type { Task } from "./task.ts";
+import { isSink, type Task } from "./task.ts";
 import type { Transition } from "./transition.ts";
 
 // TODO: prevent duplicate tasks and transitions at the type level
@@ -131,6 +131,112 @@ export declare namespace Machine {
   }
 }
 
+/** A task name declared more than once collides silently in lookups keyed by name. */
+function ensureUniqueTasks(id: string, tasks: readonly Task.Any[]): void {
+  const seen = new Set<string>();
+  for (const t of tasks) {
+    if (seen.has(t.name)) {
+      throw new Error(`machine "${id}": duplicate task name "${t.name}".`);
+    }
+
+    seen.add(t.name);
+  }
+}
+
+function ensureValidInitial(id: string, initial: string, tasks: readonly Task.Any[]): void {
+  if (!tasks.some((t) => t.name === initial)) {
+    throw new Error(`machine "${id}": initial "${initial}" does not name a declared task.`);
+  }
+}
+
+/** A transition endpoint that doesn't name a declared task, or that leaves a sink, is invalid. */
+function ensureValidEndpoints(
+  id: string,
+  t: Transition.Any,
+  names: ReadonlySet<string>,
+  sinks: ReadonlySet<string>
+): void {
+  if (!names.has(t.from)) {
+    throw new Error(`machine "${id}": transition from "${t.from}" does not name a declared task.`);
+  }
+
+  if (!names.has(t.to)) {
+    throw new Error(`machine "${id}": transition to "${t.to}" does not name a declared task.`);
+  }
+
+  if (sinks.has(t.from)) {
+    throw new Error(`machine "${id}": transition from "${t.from}" leaves a sink task.`);
+  }
+}
+
+/**
+ * Two *unconditional* transitions racing the same (from, on) pair leave the
+ * route ambiguous -- no guard exists to prefer one over the other. A guarded
+ * transition followed by an unguarded fallback on the same (from, on) is the
+ * intended way to route by context, so it is left alone.
+ */
+function ensureUnambiguousRoute(
+  id: string,
+  t: Transition.Any,
+  unconditionalRoutes: Set<string>
+): void {
+  if (t.when !== undefined) return;
+
+  const route = t.from + "\0" + t.on;
+  if (unconditionalRoutes.has(route)) {
+    throw new Error(`machine "${id}": ambiguous transitions from "${t.from}" on "${t.on}".`);
+  }
+
+  unconditionalRoutes.add(route);
+}
+
+function ensureValidTransitions(
+  id: string,
+  tasks: readonly Task.Any[],
+  transitions: readonly Transition.Any[]
+): void {
+  const names = new Set(tasks.map((t) => t.name));
+  const sinks = new Set(tasks.filter(isSink).map((t) => t.name));
+  const unconditionalRoutes = new Set<string>();
+
+  for (const t of transitions) {
+    ensureValidEndpoints(id, t, names, sinks);
+    ensureUnambiguousRoute(id, t, unconditionalRoutes);
+  }
+}
+
+/** Registers an actor by name, throwing if a different actor object already claimed that name. */
+function registerActorName(id: string, byName: Map<string, Actor.Any>, actor: Actor.Any): void {
+  const existing = byName.get(actor.name);
+  if (existing === undefined) {
+    byName.set(actor.name, actor);
+  } else if (existing !== actor) {
+    throw new Error(`machine "${id}": actor name "${actor.name}" is used by two different actors.`);
+  }
+}
+
+/** The same actor object assigned to several tasks is fine; two different actors sharing a name is not. */
+function ensureConsistentActorNames(id: string, tasks: readonly Task.Any[]): void {
+  const byName = new Map<string, Actor.Any>();
+  for (const t of tasks) {
+    for (const assignment of t.assignments) {
+      registerActorName(id, byName, assignment.actor);
+    }
+  }
+}
+
+function ensureValid(
+  id: string,
+  initial: string,
+  tasks: readonly Task.Any[],
+  transitions: readonly Transition.Any[]
+): void {
+  ensureUniqueTasks(id, tasks);
+  ensureValidInitial(id, initial, tasks);
+  ensureValidTransitions(id, tasks, transitions);
+  ensureConsistentActorNames(id, tasks);
+}
+
 export function machine<
   Context,
   const Tasks extends readonly Task<string, Context>[],
@@ -139,6 +245,8 @@ export function machine<
 >(
   definition: Machine.Definition<Context, Tasks, Initial, Transitions>
 ): Machine<Context, Tasks, Initial, Transitions> {
+  ensureValid(definition.id, definition.initial, definition.tasks, definition.transitions);
+
   return Object.freeze({
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion
     [Meta]: {} as unknown as { Context: Context },

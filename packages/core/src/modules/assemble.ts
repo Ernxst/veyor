@@ -28,10 +28,23 @@ type CompleteActors<Expected extends readonly Actor.Any[], Provided extends read
         readonly __missingActorImplementations: MissingActorNames<Expected, Provided>;
       };
 
+/** The type-level `CompleteActors` check only guards typed callers; erased or plain-JS callers need this at runtime. */
+function ensureCompleteActors(machine: Machine.Any, actors: readonly Actor.Impl[]): void {
+  const provided = new Set(actors.map((a) => a.name));
+  const missing = machine.actors.filter((a) => !provided.has(a.name)).map((a) => a.name);
+  if (missing.length > 0) {
+    throw new Error(
+      `machine "${machine.id}": missing actor implementations: ${missing.join(", ")}`
+    );
+  }
+}
+
 export function assemble<M extends Machine.Any, const Actors extends Actor.Assemble<M["actors"]>>(
   machine: M,
   ...actors: Actors & CompleteActors<M["actors"], Actors>
 ): Machine.Impl<M> {
+  ensureCompleteActors(machine, actors);
+
   return {
     def: machine,
     // @effect-diagnostics-next-line asyncFunction:off

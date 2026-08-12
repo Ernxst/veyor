@@ -1,5 +1,6 @@
 import { setup, type DoneActorEvent, type ErrorActorEvent } from "xstate";
 import { createAsyncLogic } from "xstate/actors";
+import { validate } from "../../lib/schema/validate.ts";
 import type { Actor } from "../actor.ts";
 import type { Assignment } from "../assignment.ts";
 import type { Machine } from "../machine.ts";
@@ -68,10 +69,30 @@ function replayCursor(events: readonly Machine.RunEvent[] | undefined) {
       }
 
       cursor += 1;
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the record holds validated outputs
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- shape checked against the actor's output schema in compileActors before it reaches context
       return { outcome: entry.outcome, output: entry.output as Actor.Result };
     },
   };
+}
+
+/**
+ * A replay record is data, not a compile-time guarantee: a corrupted or
+ * hand-edited entry must not feed unvalidated junk into the context fold.
+ */
+function validateReplayedOutput(
+  assignment: Assignment.Any,
+  task: string,
+  actor: string,
+  output: Actor.Result
+): Promise<Actor.Result> {
+  return validate(
+    assignment.actor.contract.Output,
+    output,
+    "replay output",
+    `${task} · ${actor}`
+  ).catch((cause: unknown) => {
+    throw new Error(`Replay record holds an invalid output for "${task} · ${actor}"`, { cause });
+  });
 }
 
 function compileActors(
@@ -90,12 +111,8 @@ function compileActors(
           id: assignment.actor.name,
           run: ({ input, signal }) => {
             const actor = assignment.actor.name;
-            const concrete = byName[actor];
-            if (concrete === undefined) {
-              throw new Error(
-                `Actor "${actor}" has no implementation. Add one before running the machine.`
-              );
-            }
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- assemble() checks actor completeness before compile() runs
+            const concrete = byName[actor] as Actor.ImplementationOf<Actor.Any>;
 
             if (input.meta.retryCount > 0) {
               observer?.({ type: "retry", task: task.name, attempt: input.meta.retryCount });
@@ -110,16 +127,20 @@ function compileActors(
                 input: input.input,
                 replayed: true,
               });
-              observer?.({
-                type: "complete",
-                task: task.name,
-                actor,
-                outcome: recorded.outcome,
-                output: recorded.output,
-                durationMs: 0,
-                replayed: true,
-              });
-              return Promise.resolve(recorded.output);
+              return validateReplayedOutput(assignment, task.name, actor, recorded.output).then(
+                (output) => {
+                  observer?.({
+                    type: "complete",
+                    task: task.name,
+                    actor,
+                    outcome: recorded.outcome,
+                    output,
+                    durationMs: 0,
+                    replayed: true,
+                  });
+                  return output;
+                }
+              );
             }
 
             observer?.({ type: "invoke", task: task.name, actor, input: input.input });

@@ -6,7 +6,7 @@ import { schema } from "../lib/schema/effect.ts";
 import { actor } from "./actor.ts";
 import { assemble } from "./assemble.ts";
 import { assign } from "./assignment.ts";
-import { machine } from "./machine.ts";
+import { machine, type Machine } from "./machine.ts";
 import { sink, task } from "./task.ts";
 import { transition } from "./transition.ts";
 
@@ -430,5 +430,66 @@ describe("assemble().run", () => {
     await expect(factory.run({} as { objective: string })).rejects.toThrow(
       'The context for "context-contract" does not match its schema'
     );
+  });
+
+  it("throws at assemble() time when an actor implementation is missing", () => {
+    const Context = schema(Schema.Struct({}));
+    const Worker = actor("worker", {
+      context: Context,
+      input: Empty,
+      output: schema(Schema.Struct({ outcome: Schema.Literal("completed") })),
+    });
+
+    const Blueprint = machine({
+      id: "incomplete-actors",
+      initial: "work",
+      context: Context,
+      tasks: [task("work", assign(Worker)), sink("done")],
+      transitions: [transition("work", "done", { on: "completed" })],
+    });
+
+    // The type-level `CompleteActors` check only guards typed callers; erase `assemble`'s
+    // signature to exercise the runtime check that erased or plain-JS callers rely on.
+    const erased = assemble as (machine: typeof Blueprint) => unknown;
+
+    expect(() => erased(Blueprint)).toThrow(
+      'machine "incomplete-actors": missing actor implementations: worker'
+    );
+  });
+
+  it("rejects a replay whose recorded output violates the actor's output schema", async () => {
+    const Context = schema(Schema.Struct({}));
+    const Worker = actor("worker", {
+      context: Context,
+      input: Empty,
+      output: schema(Schema.Struct({ outcome: Schema.Literal("completed"), value: Schema.Finite })),
+    });
+
+    const Blueprint = machine({
+      id: "corrupt-replay",
+      initial: "work",
+      context: Context,
+      retries: 0,
+      tasks: [task("work", assign(Worker))],
+      transitions: [],
+    });
+
+    const worker = vi.fn();
+    const corrupted: Machine.RunEvent[] = [
+      { type: "invoke", task: "work", actor: "worker", input: undefined },
+      {
+        type: "complete",
+        task: "work",
+        actor: "worker",
+        outcome: "completed",
+        output: { outcome: "completed", value: "not a number" },
+        durationMs: 0,
+      },
+    ];
+
+    await expect(
+      assemble(Blueprint, deterministic(Worker, worker)).run({}, { replay: corrupted })
+    ).rejects.toThrow('Replay record holds an invalid output for "work · worker"');
+    expect(worker).not.toHaveBeenCalled();
   });
 });
