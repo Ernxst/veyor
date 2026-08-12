@@ -73,13 +73,39 @@ export function unreachableItems(backlog: readonly Item[]): Set<string> {
   return blocked;
 }
 
+// --- Work-in-progress slot ---------------------------------------------------
+
+/**
+ * The item currently on the line and its item-scoped progress state. Opened
+ * at selection, closed (set to `undefined`) at integration, deferral, a
+ * split, or a replan — the one place that ritual happens.
+ */
+const Wip = Schema.Struct({
+  itemId: Schema.String,
+  attempts: Schema.Finite.pipe(Schema.withDecodingDefaultKey(Effect.succeed(0))),
+  spend: Schema.Finite.pipe(Schema.withDecodingDefaultKey(Effect.succeed(0))),
+  reworked: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
+  findings: Schema.Array(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
+});
+type Wip = Schema.Schema.Type<typeof Wip>;
+
+/** A fresh slot for an item entering the pipeline. */
+export function openWip(itemId: string): Wip {
+  return { itemId, attempts: 0, spend: 0, reworked: false, findings: [] };
+}
+
+/** Apply a change to the wip slot; a no-op when nothing is on the line. */
+export function updateWip(context: Context, fn: (wip: Wip) => Wip): Context {
+  return context.wip === undefined ? context : { ...context, wip: fn(context.wip) };
+}
+
 // --- Context operations -------------------------------------------------------
 
 /** The item currently on the line; tasks inside the item pipeline require one. */
 export function currentItem(context: Context): Item {
-  const item = context.backlog.find((candidate) => candidate.id === context.current);
+  const item = context.backlog.find((candidate) => candidate.id === context.wip?.itemId);
   if (item === undefined) {
-    throw new Error(`No backlog item is on the line (current: "${context.current}").`);
+    throw new Error(`No backlog item is on the line (current: "${context.wip?.itemId}").`);
   }
 
   return item;
@@ -92,7 +118,12 @@ export function charge(context: Context): Context {
 
 /** Item-pipeline work also meters against the current item's own bound. */
 export function chargeItem(context: Context): Context {
-  return { ...charge(context), itemSpend: context.itemSpend + 1 };
+  const charged = charge(context);
+  if (charged.wip === undefined) {
+    throw new Error("chargeItem requires an item on the line.");
+  }
+
+  return { ...charged, wip: { ...charged.wip, spend: charged.wip.spend + 1 } };
 }
 
 /** Park a blocked worker's question for the ask-user task. */
@@ -102,18 +133,15 @@ export function raise(context: Context, question: string): Context {
 
 /** Park the current item; deferral cascades to its dependents at selection. */
 export function deferCurrent(context: Context): Context {
-  if (context.current === undefined) return context;
+  if (context.wip === undefined) return context;
 
-  const { current: _parked, ...rest } = context;
+  const itemId = context.wip.itemId;
   return {
-    ...rest,
+    ...context,
     backlog: context.backlog.map((item) =>
-      item.id === context.current ? { ...item, status: "deferred" as const } : item
+      item.id === itemId ? { ...item, status: "deferred" as const } : item
     ),
-    attempts: 0,
-    itemSpend: 0,
-    reworked: false,
-    findings: [],
+    wip: undefined,
   };
 }
 
@@ -144,18 +172,10 @@ const ContextStruct = Schema.Struct({
   }),
   backlog: Schema.Array(Item).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
   planVersion: Schema.Finite.pipe(Schema.withDecodingDefaultKey(Effect.succeed(0))),
-  /** The item currently on the line, when one is in flight. */
-  current: Schema.optional(Schema.String),
-  /** Refine cycles consumed by the current item. */
-  attempts: Schema.Finite.pipe(Schema.withDecodingDefaultKey(Effect.succeed(0))),
+  /** The item currently on the line and its item-scoped progress, when one is in flight. */
+  wip: Schema.optional(Wip),
   /** Risk points integrated since the last verification. */
   unverifiedRisk: Schema.Finite.pipe(Schema.withDecodingDefaultKey(Effect.succeed(0))),
-  /** Model-grade spend consumed by the current item. */
-  itemSpend: Schema.Finite.pipe(Schema.withDecodingDefaultKey(Effect.succeed(0))),
-  /** Whether the current item has already been re-implemented from scratch. */
-  reworked: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
-  /** Outstanding review findings against the current item. */
-  findings: Schema.Array(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
   /** A question raised by a blocked worker, awaiting the user. */
   pendingQuestion: Schema.optional(Schema.String),
   spend: Schema.Finite.pipe(Schema.withDecodingDefaultKey(Effect.succeed(0))),

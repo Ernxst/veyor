@@ -93,7 +93,7 @@ export default function factory(seed: number) {
     probabilistic(actors.Triage, {
       seed: seed + 8,
       outcomes: ({ context }) => {
-        const item = context.backlog.find((candidate) => candidate.id === context.current);
+        const item = context.backlog.find((candidate) => candidate.id === context.wip?.itemId);
         if (item === undefined) return { replan: 0.7, escalate: 0.3 };
         // Budget pressure: cut scope to fit (defer ships the remainder) or
         // escalate for funding — never patch around an exhausted budget.
@@ -137,7 +137,7 @@ function itemOf(
 function sticky(base: OutcomeWeights & { changesRequested: number }) {
   return ({ context }: { context: Schema.Context }): OutcomeWeights => ({
     ...base,
-    changesRequested: base.changesRequested * (1 + context.attempts),
+    changesRequested: base.changesRequested * (1 + (context.wip?.attempts ?? 0)),
   });
 }
 
@@ -147,7 +147,7 @@ function sticky(base: OutcomeWeights & { changesRequested: number }) {
  */
 function userReviewWeights(context: Schema.Context): OutcomeWeights {
   const overBudget = context.spend >= context.spendBudget;
-  const canDefer = context.current !== undefined;
+  const canDefer = context.wip !== undefined;
   const distress = overBudget ? 1 : distressLevel(context);
   const decline = overBudget ? 0.6 : 0.03 + 0.3 * distress;
   const defer = canDefer ? decline * 0.7 : 0;
@@ -157,5 +157,5 @@ function userReviewWeights(context: Schema.Context): OutcomeWeights {
 /** 0 for a healthy run, 1 for one deep in refine attempts or burning budget. */
 function distressLevel(context: Schema.Context): number {
   const spendFraction = context.spend / context.spendBudget;
-  return Math.min(1, context.attempts / 4 + Math.max(0, spendFraction - 0.5));
+  return Math.min(1, (context.wip?.attempts ?? 0) / 4 + Math.max(0, spendFraction - 0.5));
 }

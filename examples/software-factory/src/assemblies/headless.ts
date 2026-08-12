@@ -31,10 +31,10 @@ export default assemble(
   // The budget is a hard cap when nobody can authorise more: park the sick
   // item and ship the rest, or end the run if there is nothing to park.
   deterministic(actors.UserReview, ({ context, report }) => {
-    const outcome = context.current === undefined ? ("abandon" as const) : ("defer" as const);
+    const outcome = context.wip === undefined ? ("abandon" as const) : ("defer" as const);
     report?.(
       outcome === "defer"
-        ? `budget exhausted at ${context.spend}/${context.spendBudget}: deferring ${context.current}`
+        ? `budget exhausted at ${context.spend}/${context.spendBudget}: deferring ${context.wip?.itemId}`
         : `budget exhausted at ${context.spend}/${context.spendBudget} with nothing on the line: abandoning`
     );
     return { outcome };

@@ -98,14 +98,7 @@ export const DeliveryBlueprint = machine({
         input: (context) => ({ backlog: context.backlog }),
         update: ({ context, output }) =>
           output.outcome === "selected"
-            ? {
-                ...context,
-                current: output.itemId,
-                attempts: 0,
-                itemSpend: 0,
-                reworked: false,
-                findings: [],
-              }
+            ? { ...context, wip: Schema.openWip(output.itemId) }
             : context,
       })
     ),
@@ -166,7 +159,7 @@ export const DeliveryBlueprint = machine({
           when: ({ context }) => {
             if (Schema.gateTier(Schema.currentItem(context))) return false;
             if (Schema.currentItem(context).risk === "high") return false;
-            return !context.reworked;
+            return !(context.wip?.reworked ?? false);
           },
         })
       ),
@@ -176,7 +169,8 @@ export const DeliveryBlueprint = machine({
         actors.AdversarialReviewer,
         review({
           metered: true,
-          when: ({ context }) => Schema.currentItem(context).risk === "high" || context.reworked,
+          when: ({ context }) =>
+            Schema.currentItem(context).risk === "high" || (context.wip?.reworked ?? false),
         })
       )
     ),
@@ -184,7 +178,10 @@ export const DeliveryBlueprint = machine({
     task(
       "refine",
       assign(actors.Refiner, {
-        input: (context) => ({ item: Schema.currentItem(context), findings: context.findings }),
+        input: (context) => ({
+          item: Schema.currentItem(context),
+          findings: context.wip?.findings ?? [],
+        }),
         update: ({ context, output }) =>
           output.outcome === "blocked"
             ? Schema.raise(Schema.chargeItem(context), output.question)
@@ -202,20 +199,23 @@ export const DeliveryBlueprint = machine({
         input: (context) => ({ itemId: Schema.currentItem(context).id }),
         update: ({ context, output }) => {
           if (output.outcome === "failed") {
-            return { ...context, findings: output.findings, attempts: context.attempts + 1 };
+            return {
+              ...context,
+              wip: context.wip && {
+                ...context.wip,
+                findings: output.findings,
+                attempts: context.wip.attempts + 1,
+              },
+            };
           }
 
-          const { current: _delivered, ...rest } = context;
           return {
-            ...rest,
+            ...context,
             backlog: context.backlog.map((item) =>
-              item.id === context.current ? { ...item, status: "integrated" as const } : item
+              item.id === context.wip?.itemId ? { ...item, status: "integrated" as const } : item
             ),
             unverifiedRisk: context.unverifiedRisk + riskPoints(Schema.currentItem(context)),
-            findings: [],
-            attempts: 0,
-            itemSpend: 0,
-            reworked: false,
+            wip: undefined,
           };
         },
       })
@@ -248,8 +248,8 @@ export const DeliveryBlueprint = machine({
       assign(actors.Triage, {
         input: (context) => ({
           backlog: context.backlog,
-          current: context.current,
-          findings: context.findings,
+          current: context.wip?.itemId,
+          findings: context.wip?.findings ?? [],
           reviewHistory: context.reviewHistory,
           decisions: context.decisions,
           planVersion: context.planVersion,
@@ -261,12 +261,11 @@ export const DeliveryBlueprint = machine({
             return {
               ...context,
               backlog: context.backlog.map((item) =>
-                item.id === context.current ? { ...item, objective: output.revisedObjective } : item
+                item.id === context.wip?.itemId
+                  ? { ...item, objective: output.revisedObjective }
+                  : item
               ),
-              attempts: 0,
-              itemSpend: 0,
-              reworked: false,
-              findings: [],
+              wip: context.wip && Schema.openWip(context.wip.itemId),
             };
           }
 
@@ -357,13 +356,14 @@ export const DeliveryBlueprint = machine({
     transition("review", "refine", {
       on: "changesRequested",
       when: (context: Schema.Context) =>
-        context.attempts < MAX_REFINE_ATTEMPTS &&
-        context.itemSpend < itemSpendCap(Schema.currentItem(context)),
+        (context.wip?.attempts ?? 0) < MAX_REFINE_ATTEMPTS &&
+        (context.wip?.spend ?? 0) < itemSpendCap(Schema.currentItem(context)),
     }),
     transition("review", "implement", {
       on: "changesRequested",
       when: (context: Schema.Context) =>
-        !context.reworked && context.itemSpend < itemSpendCap(Schema.currentItem(context)),
+        !(context.wip?.reworked ?? false) &&
+        (context.wip?.spend ?? 0) < itemSpendCap(Schema.currentItem(context)),
     }),
     transition("review", "triage", { on: "changesRequested" }),
     transition("review", "triage", { on: "contradiction" }),
@@ -376,8 +376,8 @@ export const DeliveryBlueprint = machine({
     transition("integrate", "refine", {
       on: "failed",
       when: (context: Schema.Context) =>
-        context.attempts < MAX_REFINE_ATTEMPTS &&
-        context.itemSpend < itemSpendCap(Schema.currentItem(context)),
+        (context.wip?.attempts ?? 0) < MAX_REFINE_ATTEMPTS &&
+        (context.wip?.spend ?? 0) < itemSpendCap(Schema.currentItem(context)),
     }),
     transition("integrate", "triage", { on: "failed" }),
 
@@ -419,7 +419,7 @@ export const DeliveryBlueprint = machine({
 
 /** A rework entry: refines exhausted, base presumed wrong, start over senior. */
 function reworkEntry(context: Schema.Context): boolean {
-  return context.attempts >= MAX_REFINE_ATTEMPTS;
+  return (context.wip?.attempts ?? 0) >= MAX_REFINE_ATTEMPTS;
 }
 
 /**
@@ -432,7 +432,7 @@ function splitCurrent(
   context: Schema.Context,
   fragments: readonly Schema.PlannedItem[]
 ): Schema.Context {
-  if (context.current === undefined || fragments.length === 0) return context;
+  if (context.wip === undefined || fragments.length === 0) return context;
 
   const original = Schema.currentItem(context);
   const chain = fragments.map((fragment, index) => ({
@@ -442,14 +442,10 @@ function splitCurrent(
     status: "pending" as const,
   }));
 
-  const { current: _split, ...rest } = context;
   return {
-    ...rest,
+    ...context,
     backlog: context.backlog.flatMap((item) => (item.id === original.id ? chain : [item])),
-    attempts: 0,
-    itemSpend: 0,
-    reworked: false,
-    findings: [],
+    wip: undefined,
   };
 }
 
@@ -487,20 +483,13 @@ function planning<A extends PlanActor>(options: {
         .filter((item) => !keep.has(item.id))
         .map((item) => ({ ...item, status: "pending" as const }));
 
-      const {
-        current: _offline,
-        pendingQuestion: _parked,
-        ...rest
-      } = metered ? Schema.charge(context) : context;
+      const { pendingQuestion: _parked, ...rest } = metered ? Schema.charge(context) : context;
       return {
         ...rest,
         backlog: [...integrated, ...planned],
         brief: output.brief ?? context.brief,
         planVersion: context.planVersion + 1,
-        attempts: 0,
-        itemSpend: 0,
-        reworked: false,
-        findings: [],
+        wip: undefined,
       };
     },
   };
@@ -520,7 +509,12 @@ function implementation<A extends ImplementationActor>(
       const charged = Schema.chargeItem(context);
       // A rework entry starts from a clean slate at the senior tier.
       const based = reworkEntry(context)
-        ? { ...charged, reworked: true, attempts: 0, findings: [] }
+        ? Schema.updateWip(charged, (wip) => ({
+            ...wip,
+            reworked: true,
+            attempts: 0,
+            findings: [],
+          }))
         : charged;
       return output.outcome === "blocked" ? Schema.raise(based, output.question) : based;
     },
@@ -544,6 +538,7 @@ function review<A extends ReviewActor>(options: {
     },
     update: ({ context, output }) => {
       const charged = metered ? Schema.chargeItem(context) : context;
+      const attempt = (context.wip?.attempts ?? 0) + 1;
       if (output.outcome === "approved") {
         return {
           ...charged,
@@ -553,7 +548,7 @@ function review<A extends ReviewActor>(options: {
               itemId: Schema.currentItem(context).id,
               outcome: "approved" as const,
               notes: output.notes,
-              attempt: context.attempts + 1,
+              attempt,
             },
           ],
         };
@@ -561,16 +556,18 @@ function review<A extends ReviewActor>(options: {
 
       if (output.outcome === "changesRequested") {
         return {
-          ...charged,
-          attempts: context.attempts + 1,
-          findings: output.findings,
+          ...Schema.updateWip(charged, (wip) => ({
+            ...wip,
+            attempts: wip.attempts + 1,
+            findings: output.findings,
+          })),
           reviewHistory: [
             ...context.reviewHistory,
             {
               itemId: Schema.currentItem(context).id,
               outcome: "changesRequested" as const,
               notes: output.findings.join("; "),
-              attempt: context.attempts + 1,
+              attempt,
             },
           ],
         };
