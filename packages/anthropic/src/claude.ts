@@ -1,18 +1,25 @@
 import { NodeServices } from "@effect/platform-node";
-import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Actor } from "@veyorhq/core";
+import type { Worker, WorkerOptions } from "@veyorhq/core/actors";
+import { WorkerExecutionError, WorkerOutputError, WorkerTimeoutError } from "@veyorhq/core/actors";
 import { getJsonSchema } from "@veyorhq/core/schema";
 import { JsonParse, JsonStringify } from "@veyorhq/core/schema/effect";
-import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import type * as PlatformError from "effect/PlatformError";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
-export interface ClaudeOptions {
+/** Options for {@link claude}. */
+export interface ClaudeOptions extends WorkerOptions {
+  /** The Claude Code model id, passed straight through to `--model`. */
+  readonly model: string;
+  /** Reasoning effort, passed as `--effort`. */
   readonly effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  /** Appended to the CLI session's system prompt via `--append-system-prompt`. */
   readonly instructions?: string;
+  /** The Claude Code process's spawn working directory; Claude Code has no separate confinement flag. */
   readonly cwd?: string;
+  /** Passed as `--permission-mode`; controls how the CLI handles tool-use approval. */
   readonly permissionMode?:
     | "acceptEdits"
     | "auto"
@@ -20,31 +27,13 @@ export interface ClaudeOptions {
     | "manual"
     | "dontAsk"
     | "plan";
+  /** Passed as `--allowed-tools` (comma-joined). */
   readonly allowedTools?: readonly string[];
+  /** Passed as `--disallowed-tools` (comma-joined). */
   readonly disallowedTools?: readonly string[];
+  /** Passed as `--max-budget-usd`. */
   readonly maxBudgetUsd?: number;
-  /** Absolute wall-clock bound on the worker; the child process is killed and the run rejects on expiry. */
-  readonly ceilingMs?: number;
 }
-
-export class ClaudeExecutionError extends Data.TaggedError("ClaudeExecutionError")<{
-  readonly exitCode: number | null;
-  readonly stderr: string;
-}> {}
-
-export class ClaudeJsonError extends Data.TaggedError("ClaudeJsonError")<{
-  readonly cause: unknown;
-}> {}
-
-export class ClaudeValidationError extends Data.TaggedError("ClaudeValidationError")<{
-  readonly issues: ReadonlyArray<StandardSchemaV1.Issue>;
-}> {}
-
-export class ClaudeCeilingError extends Data.TaggedError("ClaudeCeilingError")<{
-  readonly actor: string;
-  readonly ceilingMs: number;
-  readonly message: string;
-}> {}
 
 /** The slice of Claude Code's `--output-format stream-json` result envelope this adapter reads. */
 interface ResultEnvelope {
@@ -240,13 +229,47 @@ function streamResultEvent(
   );
 }
 
+/** The `envelope.result` -> parsed JSON step, extracted as `structured_output` when present. */
+function extractRawOutput(
+  envelope: ResultEnvelope,
+  actor: string
+): Effect.Effect<unknown, WorkerOutputError> {
+  if (envelope.structured_output !== undefined) return Effect.succeed(envelope.structured_output);
+  return JsonParse(envelope.result).pipe(
+    Effect.mapError((cause) => WorkerOutputError({ actor, phase: "parse", cause }))
+  );
+}
+
+/** Validates `raw` against the actor's output contract, failing with `WorkerOutputError`. */
+function validateActorOutput(
+  output: Actor.Any["contract"]["Output"],
+  raw: unknown,
+  actor: string
+): Effect.Effect<unknown, WorkerOutputError> {
+  return Effect.gen(function* () {
+    const result = yield* Effect.tryPromise({
+      try: () => Promise.resolve(output["~standard"].validate(raw)),
+      catch: (cause) => WorkerOutputError({ actor, phase: "parse", cause }),
+    });
+    if (result.issues === undefined) return result.value;
+    return yield* Effect.fail(
+      WorkerOutputError({ actor, phase: "validation", cause: result.issues })
+    );
+  });
+}
+
 function extractResultEnvelope(
-  resultEvent: ClaudeStreamEvent | undefined
-): Effect.Effect<ResultEnvelope, ClaudeJsonError> {
+  resultEvent: ClaudeStreamEvent | undefined,
+  actor: string
+): Effect.Effect<ResultEnvelope, WorkerOutputError> {
   return resultEvent === undefined
-    ? new ClaudeJsonError({
-        cause: new Error("claude stream-json output ended without a result event"),
-      })
+    ? Effect.fail(
+        WorkerOutputError({
+          actor,
+          phase: "parse",
+          cause: new Error("claude stream-json output ended without a result event"),
+        })
+      )
     : Effect.succeed(resultEvent);
 }
 
@@ -287,12 +310,24 @@ function reportUsage(
 /**
  * Runs a Veyor actor through the local Claude Code CLI in headless mode.
  * Based on https://code.claude.com/docs/en/headless
+ *
+ * @example Direct call
+ * ```ts
+ * const ReviewerImpl = claude(Reviewer, { model: "claude-opus-5", effort: "high" });
+ * ```
+ *
+ * @example Shared configuration via `preset`
+ * ```ts
+ * import { preset } from "@veyorhq/core/actors";
+ *
+ * const reviewWorker = preset(claude, { model: "claude-opus-5", effort: "high" });
+ * const ReviewerImpl = reviewWorker(Reviewer, { instructions: "..." });
+ * ```
  */
-function claudeImpl<A extends Actor.Any>(
+export const claude: Worker<ClaudeOptions> = (<A extends Actor.Any>(
   actor: A,
-  model: string,
-  options: ClaudeOptions = {}
-): Actor.ImplementationOf<A> {
+  options: ClaudeOptions
+): Actor.ImplementationOf<A> => {
   const output = actor.contract.Output;
   const json = getJsonSchema(output);
 
@@ -307,8 +342,8 @@ function claudeImpl<A extends Actor.Any>(
         const input = yield* JsonStringify(task);
         const prompt = ["Complete the following assignment.", input].join("\n\n");
 
-        const args = buildClaudeArgs(model, options, schema);
-        yield* Effect.logDebug(`[claude][${model}] args: ${args.join(" ")}`);
+        const args = buildClaudeArgs(options, schema);
+        yield* Effect.logDebug(`[claude][${options.model}] args: ${args.join(" ")}`);
         args.push(prompt);
 
         const handle = yield* spawner.spawn(
@@ -325,103 +360,45 @@ function claudeImpl<A extends Actor.Any>(
         );
 
         if (exitCode !== ChildProcessSpawner.ExitCode(0)) {
-          return yield* new ClaudeExecutionError({ exitCode, stderr });
+          return yield* Effect.fail(WorkerExecutionError({ actor: actor.name, exitCode, stderr }));
         }
 
-        const envelope = yield* extractResultEnvelope(resultEvent);
+        const envelope = yield* extractResultEnvelope(resultEvent, actor.name);
         reportUsage(envelope, task.report);
         if (envelope.is_error === true) {
-          return yield* new ClaudeExecutionError({
-            exitCode: null,
-            stderr: String(envelope.result),
-          });
+          return yield* Effect.fail(
+            WorkerExecutionError({
+              actor: actor.name,
+              exitCode: null,
+              stderr: String(envelope.result),
+            })
+          );
         }
 
-        const raw =
-          envelope.structured_output !== undefined
-            ? envelope.structured_output
-            : yield* JsonParse(envelope.result);
-
-        const result = yield* Effect.tryPromise({
-          try: () => Promise.resolve(output["~standard"].validate(raw)),
-          catch: (cause) => new ClaudeJsonError({ cause }),
-        });
-
-        if (result.issues === undefined) return result.value;
-        return yield* new ClaudeValidationError({ issues: result.issues });
+        const raw = yield* extractRawOutput(envelope, actor.name);
+        return yield* validateActorOutput(output, raw, actor.name);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
       // `Effect.timeout*` interrupts the source effect on expiry, which closes the scope above and
       // kills the spawned child process via its `acquireRelease` finalizer — the same mechanism that
       // already kills the process when `task.signal` aborts (handled by `runPromise`'s `signal` option).
-      const ceilingMs = options.ceilingMs;
+      const timeoutMs = options.timeoutMs;
       const bounded =
-        ceilingMs === undefined
+        timeoutMs === undefined
           ? program
           : program.pipe(
               Effect.timeoutOrElse({
-                duration: ceilingMs,
-                orElse: () =>
-                  new ClaudeCeilingError({
-                    actor: actor.name,
-                    ceilingMs,
-                    message: `${actor.name} worker exceeded ${ceilingMs}ms ceiling`,
-                  }),
+                duration: timeoutMs,
+                orElse: () => Effect.fail(WorkerTimeoutError({ actor: actor.name, timeoutMs })),
               })
             );
 
       return Effect.runPromise(bounded, { signal: task.signal });
     },
   };
-}
+}) as Worker<ClaudeOptions>;
 
-/** A `claude.preset` configuration: {@link ClaudeOptions} plus the model it captures. */
-export interface ClaudePreset extends ClaudeOptions {
-  readonly model: string;
-}
-
-/**
- * Captures invariant worker configuration (model, effort, permissionMode, ...) once, returning a
- * constructor for per-actor use:
- *
- * ```ts
- * const worker = claude.preset({ model: "claude-opus-5", effort: "high", permissionMode: "dontAsk" });
- * const ReviewerImpl = worker(Reviewer, { instructions: "..." });
- * ```
- *
- * Per-call options shallow-merge over the preset, with per-call winning — including `model`, which
- * `claude()` otherwise takes as a separate positional parameter. Sugar over {@link claude}; no logic
- * is duplicated.
- */
-function claudePresetImpl(preset: ClaudePreset) {
-  const { model: presetModel, ...presetOptions } = preset;
-  return function worker<A extends Actor.Any>(
-    actor: A,
-    options: Partial<ClaudePreset> = {}
-  ): Actor.ImplementationOf<A> {
-    const { model = presetModel, ...rest } = options;
-    return claudeImpl(actor, model, { ...presetOptions, ...rest });
-  };
-}
-
-/** The callable signature of {@link claude} together with its {@link claude.preset} method. */
-export interface ClaudeWorker {
-  <A extends Actor.Any>(
-    actor: A,
-    model: string,
-    options?: ClaudeOptions
-  ): Actor.ImplementationOf<A>;
-  readonly preset: (
-    preset: ClaudePreset
-  ) => <A extends Actor.Any>(
-    actor: A,
-    options?: Partial<ClaudePreset>
-  ) => Actor.ImplementationOf<A>;
-}
-
-export const claude: ClaudeWorker = Object.assign(claudeImpl, { preset: claudePresetImpl });
-
-function buildClaudeArgs(model: string, options: ClaudeOptions, schema: string): string[] {
+function buildClaudeArgs(options: ClaudeOptions, schema: string): string[] {
   const flags: readonly (readonly [flag: string, value: string | undefined])[] = [
     ["--effort", options.effort],
     ["--append-system-prompt", options.instructions],
@@ -440,7 +417,7 @@ function buildClaudeArgs(model: string, options: ClaudeOptions, schema: string):
     schema,
     "--no-session-persistence",
     "--model",
-    model,
+    options.model,
     ...flags.flatMap(([flag, value]) => (value === undefined || value === "" ? [] : [flag, value])),
   ];
 }

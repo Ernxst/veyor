@@ -1,7 +1,7 @@
 import { defineConfig } from "tsdown";
 
 export default defineConfig({
-  entry: ["src/codex.ts", "src/openai.ts"],
+  entry: ["src/index.ts", "src/codex.ts", "src/openai.ts"],
   platform: "neutral",
   tsconfig: "./tsconfig.build.json",
   exports: true,

@@ -1,6 +1,6 @@
 import { claude } from "@veyorhq/anthropic/claude";
 import { assemble } from "@veyorhq/core";
-import { acceptance, deterministic, prompt, question, review } from "@veyorhq/core/actors";
+import { acceptance, deterministic, preset, prompt, question, review } from "@veyorhq/core/actors";
 import { codex } from "@veyorhq/openai/codex";
 import * as actors from "../actors.ts";
 import { DeliveryBlueprint } from "../blueprint.ts";
@@ -26,26 +26,26 @@ deliverable commits.
 // Claude workers share dontAsk permission; effort is the only per-role knob.
 // Codex tiers escalate by model and effort; the implementer ladder runs
 // spark xhigh -> luna max -> sol xhigh while the factory earns its keep.
-const fable5Xhigh = claude.preset({
+const fable5Xhigh = preset(claude, {
   model: "claude-fable-5",
   effort: "xhigh",
   permissionMode: "dontAsk",
 });
-const sonnet5High = claude.preset({
+const sonnet5High = preset(claude, {
   model: "claude-sonnet-5",
   effort: "high",
   permissionMode: "dontAsk",
 });
-const opus5Xhigh = claude.preset({
+const opus5Xhigh = preset(claude, {
   model: "claude-opus-5",
   effort: "xhigh",
   permissionMode: "dontAsk",
 });
-const sparkXhigh = codex.preset({ model: "gpt-5.3-codex-spark", effort: "xhigh" });
-const lunaMax = codex.preset({ model: "gpt-5.6-luna", effort: "max" });
-const terraHigh = codex.preset({ model: "gpt-5.6-terra", effort: "high" });
-const solXhigh = codex.preset({ model: "gpt-5.6-sol", effort: "xhigh" });
-const solHigh = codex.preset({ model: "gpt-5.6-sol", effort: "high" });
+const sparkXhigh = preset(codex, { model: "gpt-5.3-codex-spark", effort: "xhigh" });
+const lunaMax = preset(codex, { model: "gpt-5.6-luna", effort: "max" });
+const terraHigh = preset(codex, { model: "gpt-5.6-terra", effort: "high" });
+const solXhigh = preset(codex, { model: "gpt-5.6-sol", effort: "xhigh" });
+const solHigh = preset(codex, { model: "gpt-5.6-sol", effort: "high" });
 
 /** Every worker below the authority boundary, shared with the headless assembly. */
 export const workers = [

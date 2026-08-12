@@ -1,6 +1,6 @@
 ---
 name: anthropic-adapter-gotchas
-description: Gotchas for @veyorhq/anthropic — the two separate adapters (Anthropic API via Effect AI, Claude Code CLI headless mode), the exact-pinned effect beta, ceilingMs timeout semantics, and Claude CLI session behavior. Use when wiring or debugging an actor implementation from @veyorhq/anthropic.
+description: Gotchas for @veyorhq/anthropic — the two separate adapters (Anthropic API via Effect AI, Claude Code CLI headless mode), the exact-pinned effect beta, timeoutMs ceiling semantics, and Claude CLI session behavior. Use when wiring or debugging an actor implementation from @veyorhq/anthropic.
 metadata:
   library: "@veyorhq/anthropic"
 ---
@@ -14,11 +14,12 @@ Two unrelated adapters live in this package — don't reach for the wrong one.
 - `@veyorhq/anthropic/anthropic` — an Effect AI model **layer** for
   `@veyorhq/ai-effect`'s `agent(...)`. Use when the actor should call the
   Anthropic API directly.
-- `@veyorhq/anthropic/claude` — `claude(actor, model, options)` drives a
-  **local Claude Code CLI session** in headless mode (`claude --print`)
-  under your own local authentication. These are not interchangeable:
-  the CLI adapter needs Claude Code installed and authenticated on the
-  machine running the factory; the API adapter needs `ANTHROPIC_API_KEY`.
+- `@veyorhq/anthropic/claude` — `claude(actor, options)` (with `options.model`
+  required) drives a **local Claude Code CLI session** in headless mode
+  (`claude --print`) under your own local authentication. These are not
+  interchangeable: the CLI adapter needs Claude Code installed and
+  authenticated on the machine running the factory; the API adapter needs
+  `ANTHROPIC_API_KEY`.
 
 ## Exact-pinned effect beta
 
@@ -30,17 +31,17 @@ mismatches (e.g. a schema helper existing in one beta but not another).
 Keep it in lockstep with the other `@veyorhq/*` packages, which pin the
 same exact version.
 
-## `ceilingMs` is a hard external bound, not the machine's retry policy
+## `timeoutMs` is a hard external bound, not the machine's retry policy
 
-`claude(actor, model, { ceilingMs })` is an absolute wall-clock bound on one
-worker invocation: on expiry the child process is killed and the run
-rejects with `ClaudeCeilingError`. This is independent of the machine's own
-`retries` policy — a `ceilingMs` timeout is a failure that policy can then
-retry, not a substitute for it. Leave it unset only when a station has no
-natural time budget; an unbounded model CLI invocation can hang
-indefinitely on network stalls or tool-use loops with nothing else watching
-it. The child is also killed if the task's `AbortSignal` fires (the run
-being cancelled), independent of `ceilingMs`.
+`claude(actor, { model, timeoutMs })` is a generous wall-clock ceiling, not
+a deadline: on expiry the child process is killed and the run rejects with
+`WorkerTimeoutError` (from `@veyorhq/core/actors`). This is independent of
+the machine's own `retries` policy — a `timeoutMs` expiry is a failure that
+policy can then retry, not a substitute for it. Leave it unset only when a
+station has no natural time budget; an unbounded model CLI invocation can
+hang indefinitely on network stalls or tool-use loops with nothing else
+watching it. The child is also killed if the task's `AbortSignal` fires
+(the run being cancelled), independent of `timeoutMs`.
 
 ## Claude CLI sessions are single-shot
 
@@ -48,10 +49,20 @@ Each `claude()` invocation runs with `--no-session-persistence`: a fresh
 session per call, no conversation carried between actor invocations. Don't
 expect one actor's Claude Code session to remember a prior one's — context
 an actor needs must come through its `input`/`context` contract, not
-implicit session memory. Options map onto CLI flags directly: `effort`,
-`instructions` (`--append-system-prompt`), `permissionMode`,
-`allowedTools`/`disallowedTools`, `maxBudgetUsd`, `cwd` — see
+implicit session memory. `instructions` is appended via
+`--append-system-prompt`; `cwd` is the CLI process's spawn working
+directory (Claude Code has no separate confinement flag). Options map onto
+CLI flags directly: `model`, `effort`, `permissionMode`,
+`allowedTools`/`disallowedTools`, `maxBudgetUsd` — see
 `packages/anthropic/README.md` for the full option-to-flag mapping.
+
+## Errors are `@veyorhq/core/actors`' shared family, not per-adapter classes
+
+Failures surface as `WorkerExecutionError` (nonzero exit / `is_error`
+result), `WorkerOutputError` (`phase: "parse"` for malformed JSON,
+`phase: "validation"` for a contract mismatch, `issues` in `cause`), or
+`WorkerTimeoutError` (ceiling expiry) — discriminate on `_tag`, not on a
+`Claude*Error` class; there is no such class in this adapter anymore.
 
 ## Where to look next
 

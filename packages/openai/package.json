@@ -37,7 +37,9 @@
   ],
   "type": "module",
   "sideEffects": false,
+  "types": "./dist/index.d.ts",
   "exports": {
+    ".": "./dist/index.js",
     "./codex": "./dist/codex.js",
     "./openai": "./dist/openai.js",
     "./package.json": "./package.json"
@@ -59,7 +61,6 @@
   "dependencies": {
     "@effect/ai-openai": "4.0.0-beta.103",
     "@effect/platform-node": "4.0.0-beta.103",
-    "@standard-schema/spec": "1.1.0",
     "@veyorhq/ai-effect": "workspace:*",
     "@veyorhq/core": "workspace:*",
     "effect": "4.0.0-beta.103"

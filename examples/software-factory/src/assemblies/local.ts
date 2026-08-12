@@ -5,7 +5,7 @@ import { mkdirSync } from "node:fs";
 // Workers act inside an isolated workspace, never this repository — see
 // fixtures/README.md for reproducible scenarios.
 import { assemble } from "@veyorhq/core";
-import { acceptance, prompt, question, review } from "@veyorhq/core/actors";
+import { acceptance, preset, prompt, question, review } from "@veyorhq/core/actors";
 import { opencode } from "@veyorhq/opencode";
 import * as actors from "../actors.ts";
 import { DeliveryBlueprint } from "../blueprint.ts";
@@ -17,7 +17,7 @@ const FREE = "opencode/deepseek-v4-flash-free";
 const workspace = process.env.VEYOR_WORKSPACE ?? "/tmp/veyor-voyage";
 mkdirSync(workspace, { recursive: true });
 
-const worker = opencode.preset({ model: FREE, cwd: workspace });
+const worker = preset(opencode, { model: FREE, cwd: workspace });
 
 const implementerInstructions = `
 Execute only the assigned backlog item, honouring its acceptance criteria and the recorded

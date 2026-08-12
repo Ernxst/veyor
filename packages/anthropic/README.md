@@ -19,8 +19,9 @@ import { agent } from "@veyorhq/ai-effect";
 import { anthropic } from "@veyorhq/anthropic/anthropic";
 import { Writer } from "./actors.js";
 
-const WriterImpl = agent(Writer, anthropic("claude-opus-5"), {
-  prompt: "Return a concise implementation plan.",
+const WriterImpl = agent(Writer, {
+  model: anthropic("claude-opus-5"),
+  instructions: "Return a concise implementation plan.",
 });
 ```
 
@@ -28,13 +29,14 @@ The adapter reads `ANTHROPIC_API_KEY` through Effect `Config`. Missing or invali
 
 ## Claude Code CLI
 
-Use `claude(actor, model, options)` when a Claude Code session should implement the actor. The adapter drives the CLI's supported headless mode (`claude --print`) with your own local authentication, passes the actor's output contract via `--json-schema`, and validates the structured result.
+Use `claude(actor, options)` when a Claude Code session should implement the actor. The adapter drives the CLI's supported headless mode (`claude --print`) with your own local authentication, passes the actor's output contract via `--json-schema`, and validates the structured result.
 
 ```ts
 import { claude } from "@veyorhq/anthropic/claude";
 import { Reviewer } from "./actors.js";
 
-const ReviewerImpl = claude(Reviewer, "claude-opus-5", {
+const ReviewerImpl = claude(Reviewer, {
+  model: "claude-opus-5",
   effort: "high",
   cwd: process.cwd(),
   permissionMode: "dontAsk",
@@ -42,15 +44,16 @@ const ReviewerImpl = claude(Reviewer, "claude-opus-5", {
 });
 ```
 
-Options map onto CLI flags: `effort`, `instructions` (`--append-system-prompt`), `permissionMode`, `allowedTools`/`disallowedTools`, `maxBudgetUsd`, and `cwd`. Sessions run with `--no-session-persistence`; each invocation is a fresh, single-shot worker.
+Options map onto CLI flags: `model`, `effort`, `instructions` (`--append-system-prompt`), `permissionMode`, `allowedTools`/`disallowedTools`, `maxBudgetUsd`, and `cwd`. `timeoutMs` is a generous wall-clock ceiling, not a deadline: the child process is killed and the run rejects with `WorkerTimeoutError` when it elapses. Sessions run with `--no-session-persistence`; each invocation is a fresh, single-shot worker.
 
-When several actors share the same model, effort, and permission mode, capture that once with `claude.preset(...)` instead of repeating it per actor:
+When several actors share the same model, effort, and permission mode, capture that once with `preset(claude, ...)` instead of repeating it per actor:
 
 ```ts
+import { preset } from "@veyorhq/core/actors";
 import { claude } from "@veyorhq/anthropic/claude";
 import { Reviewer } from "./actors.js";
 
-const reviewWorker = claude.preset({
+const reviewWorker = preset(claude, {
   model: "claude-opus-5",
   effort: "high",
   permissionMode: "dontAsk",
@@ -61,4 +64,4 @@ const ReviewerImpl = reviewWorker(Reviewer, {
 });
 ```
 
-`claude.preset` is sugar over `claude` — per-call options (including `model`) shallow-merge over the preset, with the per-call value winning.
+`preset` is sugar over `claude` — per-call options (including `model`) shallow-merge over the preset, with the per-call value winning.

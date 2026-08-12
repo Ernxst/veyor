@@ -1,38 +1,23 @@
 import { NodeServices } from "@effect/platform-node";
-import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Actor } from "@veyorhq/core";
+import type { Worker, WorkerOptions } from "@veyorhq/core/actors";
+import { WorkerExecutionError, WorkerOutputError, WorkerTimeoutError } from "@veyorhq/core/actors";
 import { getJsonSchema } from "@veyorhq/core/schema";
 import { JsonParse, JsonStringify } from "@veyorhq/core/schema/effect";
 import * as Clock from "effect/Clock";
-import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
-export interface CursorOptions {
+/** Options for {@link cursor}. */
+export interface CursorOptions extends WorkerOptions {
+  /** The Cursor model id, passed straight through to `--model`. */
+  readonly model: string;
+  /** Prepended to the assignment prompt before it is sent to `cursor-agent -p`. */
   readonly instructions?: string;
+  /** Passed as both the child process's spawn `cwd` and `--workspace` (defense in depth; see the `cursor-adapter-gotchas` skill). */
   readonly cwd?: string;
-  /** Absolute wall-clock bound; on expiry the child is killed and the run rejects. */
-  readonly ceilingMs?: number;
 }
-
-export class CursorExecutionError extends Data.TaggedError("CursorExecutionError")<{
-  readonly exitCode: number | null;
-  readonly stderr: string;
-}> {}
-
-export class CursorJsonError extends Data.TaggedError("CursorJsonError")<{
-  readonly cause: unknown;
-}> {}
-
-export class CursorValidationError extends Data.TaggedError("CursorValidationError")<{
-  readonly issues: ReadonlyArray<StandardSchemaV1.Issue>;
-}> {}
-
-export class CursorCeilingError extends Data.TaggedError("CursorCeilingError")<{
-  readonly ceilingMs: number;
-  readonly message: string;
-}> {}
 
 /**
  * Runs a Veyor actor through the local `cursor-agent` CLI in non-interactive
@@ -45,12 +30,24 @@ export class CursorCeilingError extends Data.TaggedError("CursorCeilingError")<{
  * could not be live-verified in the environment this adapter was built in
  * (see the `cursor-adapter-gotchas` skill for exactly what is docs-derived
  * vs empirically confirmed).
+ *
+ * @example Direct call
+ * ```ts
+ * const ImplementerImpl = cursor(Implementer, { model: "sonnet-4-thinking" });
+ * ```
+ *
+ * @example Shared configuration via `preset`
+ * ```ts
+ * import { preset } from "@veyorhq/core/actors";
+ *
+ * const worker = preset(cursor, { model: "sonnet-4-thinking", cwd: "/tmp/veyor-voyage" });
+ * const ImplementerImpl = worker(Implementer, { instructions: "..." });
+ * ```
  */
-function cursorImpl<A extends Actor.Any>(
+export const cursor: Worker<CursorOptions> = (<A extends Actor.Any>(
   actor: A,
-  model: string,
-  options: CursorOptions = {}
-): Actor.ImplementationOf<A> {
+  options: CursorOptions
+): Actor.ImplementationOf<A> => {
   const output = actor.contract.Output;
   const json = getJsonSchema(output);
 
@@ -74,7 +71,7 @@ function cursorImpl<A extends Actor.Any>(
           .filter(Boolean)
           .join("\n\n");
 
-        const args = buildCursorArgs(model, options, prompt);
+        const args = buildCursorArgs(options, prompt);
 
         // The prompt is passed as a CLI argument, not via stdin — close
         // stdin explicitly so cursor-agent never blocks waiting for piped
@@ -104,36 +101,34 @@ function cursorImpl<A extends Actor.Any>(
         );
 
         if (exitCode !== ChildProcessSpawner.ExitCode(0)) {
-          return yield* new CursorExecutionError({ exitCode, stderr });
+          return yield* Effect.fail(WorkerExecutionError({ actor: actor.name, exitCode, stderr }));
         }
 
         const raw = yield* JsonParse(extractJson(narrator.finalText())).pipe(
-          Effect.mapError((cause) => new CursorJsonError({ cause }))
+          Effect.mapError((cause) =>
+            WorkerOutputError({ actor: actor.name, phase: "parse", cause })
+          )
         );
 
         const result = yield* Effect.tryPromise({
           try: () => Promise.resolve(output["~standard"].validate(raw)),
-          catch: (cause) => new CursorJsonError({ cause }),
+          catch: (cause) => WorkerOutputError({ actor: actor.name, phase: "parse", cause }),
         });
 
         if (result.issues === undefined) return result.value;
-        return yield* new CursorValidationError({ issues: result.issues });
+        return yield* Effect.fail(
+          WorkerOutputError({ actor: actor.name, phase: "validation", cause: result.issues })
+        );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
-      const ceilingMs = options.ceilingMs;
+      const timeoutMs = options.timeoutMs;
       const bounded =
-        ceilingMs === undefined
+        timeoutMs === undefined
           ? program
           : program.pipe(
               Effect.timeoutOrElse({
-                duration: ceilingMs,
-                orElse: () =>
-                  Effect.fail(
-                    new CursorCeilingError({
-                      ceilingMs,
-                      message: `cursor-agent run exceeded ceiling of ${ceilingMs}ms`,
-                    })
-                  ),
+                duration: timeoutMs,
+                orElse: () => Effect.fail(WorkerTimeoutError({ actor: actor.name, timeoutMs })),
               })
             );
 
@@ -143,57 +138,9 @@ function cursorImpl<A extends Actor.Any>(
       return Effect.runPromise(bounded, { signal: task.signal });
     },
   };
-}
+}) as Worker<CursorOptions>;
 
-/** A `cursor.preset` configuration: {@link CursorOptions} plus the model it captures. */
-export interface CursorPreset extends CursorOptions {
-  readonly model: string;
-}
-
-/**
- * Captures invariant worker configuration (model, cwd, ...) once, returning a
- * constructor for per-actor use:
- *
- * ```ts
- * const worker = cursor.preset({ model: "sonnet-4-thinking", cwd: workspace });
- * const ImplementerImpl = worker(Implementer, { instructions: "..." });
- * ```
- *
- * Per-call options shallow-merge over the preset, with per-call winning — including `model`, which
- * `cursor()` otherwise takes as a separate positional parameter. Sugar over {@link cursor}; no
- * logic is duplicated.
- */
-function cursorPresetImpl(preset: CursorPreset) {
-  const { model: presetModel, ...presetOptions } = preset;
-  return function worker<A extends Actor.Any>(
-    actor: A,
-    options: Partial<CursorPreset> = {}
-  ): Actor.ImplementationOf<A> {
-    const { model = presetModel, ...rest } = options;
-    return cursorImpl(actor, model, { ...presetOptions, ...rest });
-  };
-}
-
-/** The callable signature of {@link cursor} together with its {@link cursor.preset} method. */
-export interface CursorWorker {
-  <A extends Actor.Any>(
-    actor: A,
-    model: string,
-    options?: CursorOptions
-  ): Actor.ImplementationOf<A>;
-  readonly preset: (
-    preset: CursorPreset
-  ) => <A extends Actor.Any>(
-    actor: A,
-    options?: Partial<CursorPreset>
-  ) => Actor.ImplementationOf<A>;
-}
-
-export const cursor: CursorWorker = Object.assign(cursorImpl, {
-  preset: cursorPresetImpl,
-});
-
-function buildCursorArgs(model: string, options: CursorOptions, prompt: string): string[] {
+function buildCursorArgs(options: CursorOptions, prompt: string): string[] {
   const flags: readonly (readonly [flag: string, value: string | undefined])[] = [
     // --help documents --workspace as defaulting to the process cwd; it is
     // passed explicitly (in addition to the spawn's own cwd) as the
@@ -215,7 +162,7 @@ function buildCursorArgs(model: string, options: CursorOptions, prompt: string):
     // hanging on an approval that can never arrive.
     "--force",
     "--model",
-    model,
+    options.model,
     ...flags.flatMap(([flag, value]) => (value === undefined ? [] : [flag, value])),
     prompt,
   ];

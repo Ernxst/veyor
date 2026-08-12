@@ -19,8 +19,9 @@ import { agent } from "@veyorhq/ai-effect";
 import { openai } from "@veyorhq/openai/openai";
 import { Writer } from "./actors.js";
 
-const WriterImpl = agent(Writer, openai("gpt-4o-mini"), {
-  prompt: "Return a concise implementation plan.",
+const WriterImpl = agent(Writer, {
+  model: openai("gpt-4o-mini"),
+  instructions: "Return a concise implementation plan.",
 });
 ```
 
@@ -28,13 +29,14 @@ The adapter reads `OPENAI_API_KEY` through Effect `Config`. Missing or invalid c
 
 ## Codex CLI
 
-Use `codex(actor, model, options)` when a Codex task should implement the actor.
+Use `codex(actor, options)` when a Codex task should implement the actor.
 
 ```ts
 import { codex } from "@veyorhq/openai/codex";
 import { Planner } from "./actors.js";
 
-const PlannerImpl = codex(Planner, "gpt-5.6-sol", {
+const PlannerImpl = codex(Planner, {
+  model: "gpt-5.6-sol",
   effort: "xhigh",
   cwd: process.cwd(),
   sandbox: "workspace-write",
@@ -52,23 +54,26 @@ The adapter:
 
 ### Options
 
-| Option         | Purpose                                                             |
-| -------------- | ------------------------------------------------------------------- |
-| `effort`       | Sets Codex model reasoning effort.                                  |
-| `verbosity`    | Sets model verbosity.                                               |
-| `instructions` | Adds package- or actor-specific instructions before the assignment. |
-| `cwd`          | Sets the Codex working directory.                                   |
-| `sandbox`      | Selects `read-only`, `workspace-write`, or `danger-full-access`.    |
+| Option         | Purpose                                                                                                   |
+| -------------- | --------------------------------------------------------------------------------------------------------- |
+| `model`        | The Codex model id.                                                                                       |
+| `effort`       | Sets Codex model reasoning effort.                                                                        |
+| `verbosity`    | Sets model verbosity.                                                                                     |
+| `instructions` | Adds package- or actor-specific instructions before the assignment.                                       |
+| `cwd`          | Sets the Codex working directory.                                                                         |
+| `sandbox`      | Selects `read-only`, `workspace-write`, or `danger-full-access`.                                          |
+| `timeoutMs`    | Generous wall-clock ceiling; the child is killed and the run rejects with `WorkerTimeoutError` on expiry. |
 
 The Codex executable must be installed, authenticated, and available on `PATH`. The adapter defaults to the `workspace-write` sandbox; choose a narrower sandbox when the actor does not need writes.
 
-When several actors share the same model and effort, capture that once with `codex.preset(...)` instead of repeating it per actor:
+When several actors share the same model and effort, capture that once with `preset(codex, ...)` instead of repeating it per actor:
 
 ```ts
+import { preset } from "@veyorhq/core/actors";
 import { codex } from "@veyorhq/openai/codex";
 import { Planner } from "./actors.js";
 
-const planWorker = codex.preset({
+const planWorker = preset(codex, {
   model: "gpt-5.6-sol",
   effort: "xhigh",
   sandbox: "workspace-write",
@@ -79,7 +84,7 @@ const PlannerImpl = planWorker(Planner, {
 });
 ```
 
-`codex.preset` is sugar over `codex` — per-call options (including `model`) shallow-merge over the preset, with the per-call value winning.
+`preset` is sugar over `codex` — per-call options (including `model`) shallow-merge over the preset, with the per-call value winning.
 
 ## Current limits
 

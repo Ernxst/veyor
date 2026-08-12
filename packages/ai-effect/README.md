@@ -17,8 +17,9 @@ import { Blueprint, Writer } from "./blueprint.js";
 
 const Factory = assemble(
   Blueprint,
-  agent(Writer, openai("gpt-4o-mini"), {
-    prompt: "Write a concise implementation plan.",
+  agent(Writer, {
+    model: openai("gpt-4o-mini"),
+    instructions: "Write a concise implementation plan.",
   })
 );
 ```
@@ -26,10 +27,9 @@ const Factory = assemble(
 `agent` accepts:
 
 - a Veyor actor;
-- a model layer, such as the one returned by `openai(...)`;
-- an optional prompt placed before the serialized actor input.
+- options with a required `model` layer, such as the one returned by `openai(...)`, an optional `instructions` string placed before the serialized actor input, and an optional `timeoutMs` ceiling.
 
-The returned implementation can be passed directly to `assemble`.
+The returned implementation can be passed directly to `assemble`. Share a model across actors with `preset(agent, { model })` from `@veyorhq/core/actors`.
 
 ## Output contracts
 

@@ -1,6 +1,6 @@
 ---
 name: opencode-adapter-gotchas
-description: Gotchas for @veyorhq/opencode — closed stdin to avoid hangs, --dir confinement (opencode ignores child process cwd), prompt-stated + validated output (no schema enforcement), exact-pinned effect beta, and ceilingMs semantics. Use when wiring or debugging an actor implementation from @veyorhq/opencode.
+description: Gotchas for @veyorhq/opencode — closed stdin to avoid hangs, --dir confinement (opencode ignores child process cwd), prompt-stated + validated output (no schema enforcement), exact-pinned effect beta, and timeoutMs semantics. Use when wiring or debugging an actor implementation from @veyorhq/opencode.
 metadata:
   library: "@veyorhq/opencode"
 ---
@@ -47,20 +47,30 @@ actor's implementation from `claude()`/`codex()` to `opencode()`.
 peerDependency, and peerDependenciesMeta all agree, not a range. Keep it in
 lockstep with the other `@veyorhq/*` packages.
 
-## `ceilingMs` is a hard external bound, not the machine's retry policy
+## `timeoutMs` is a hard external bound, not the machine's retry policy
 
-`opencode(actor, model, { ceilingMs })` is an absolute wall-clock bound: on
-expiry the child is killed and the run rejects with `OpencodeCeilingError`.
-This is independent of the machine's own `retries` policy — treat a ceiling
-expiry as a failure for policy to retry, not a substitute for it. The child
-is also killed if the task's `AbortSignal` fires, independent of `ceilingMs`.
+`opencode(actor, { model, timeoutMs })` is a generous wall-clock ceiling,
+not a deadline: on expiry the child is killed and the run rejects with
+`WorkerTimeoutError` (from `@veyorhq/core/actors`). This is independent of
+the machine's own `retries` policy — treat a ceiling expiry as a failure
+for policy to retry, not a substitute for it. The child is also killed if
+the task's `AbortSignal` fires, independent of `timeoutMs`.
 
-## `opencode.preset` is sugar, not a separate code path
+## Errors are `@veyorhq/core/actors`' shared family, not per-adapter classes
 
-When every actor in an assembly shares a model/cwd, `opencode.preset({...})`
-captures that once; per-call options (including `model`) shallow-merge over
-the preset with the per-call value winning. No behavior differs from
-calling `opencode()` directly with the same merged options.
+Failures surface as `WorkerExecutionError` (nonzero exit), `WorkerOutputError`
+(`phase: "parse"` for extraction/malformed JSON, `phase: "validation"` for a
+contract mismatch, `cause` carries the parse error or issues), or
+`WorkerTimeoutError` (ceiling expiry) — discriminate on `_tag`, not on an
+`Opencode*Error` class; there is no such class in this adapter anymore.
+
+## `preset(opencode, ...)` is sugar, not a separate code path
+
+When every actor in an assembly shares a model/cwd, `preset(opencode, {...})`
+(from `@veyorhq/core/actors`) captures that once; per-call options
+(including `model`) shallow-merge over the preset with the per-call value
+winning. No behavior differs from calling `opencode()` directly with the
+same merged options.
 
 ## Where to look next
 

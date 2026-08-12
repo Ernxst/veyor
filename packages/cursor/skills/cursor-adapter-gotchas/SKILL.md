@@ -1,6 +1,6 @@
 ---
 name: cursor-adapter-gotchas
-description: Gotchas for @veyorhq/cursor — auth is ambient (login/CURSOR_API_KEY) and not verified live, --force is required to avoid headless approval hangs, --workspace confinement was inferred from --help not confirmed, stream-json narration relies on the terminal result event, closed stdin, exact-pinned effect beta, and ceilingMs semantics. Use when wiring or debugging an actor implementation from @veyorhq/cursor.
+description: Gotchas for @veyorhq/cursor — auth is ambient (login/CURSOR_API_KEY) and not verified live, --force is required to avoid headless approval hangs, --workspace confinement was inferred from --help not confirmed, stream-json narration relies on the terminal result event, closed stdin, exact-pinned effect beta, and timeoutMs semantics. Use when wiring or debugging an actor implementation from @veyorhq/cursor.
 metadata:
   library: "@veyorhq/cursor"
 ---
@@ -31,7 +31,7 @@ about` reports the CLI version and confirms no account is attached.
 
 ## Live-verified 2026-08-12 (authenticated, adapter end-to-end)
 
-A real `cursor.preset({ model: "auto" })` invocation returned a schema-valid
+A real `preset(cursor, { model: "auto" })` invocation returned a schema-valid
 output: `assistant` text events narrated, the terminal `result` event parsed
 as documented, and contract validation passed. Still unexercised: `tool_call`
 event shapes (the probe needed no tools) — treat those as docs-derived below.
@@ -111,21 +111,37 @@ assume parity when swapping an actor's implementation to `cursor()`.
 peerDependency, and peerDependenciesMeta all agree, not a range. Keep it
 in lockstep with the other `@veyorhq/*` packages.
 
-## `ceilingMs` is a hard external bound, not the machine's retry policy
+## `timeoutMs` is a hard external bound, not the machine's retry policy
 
-`cursor(actor, model, { ceilingMs })` is an absolute wall-clock bound: on
-expiry the child is killed and the run rejects with `CursorCeilingError`.
-This is independent of the machine's own `retries` policy — treat a
-ceiling expiry as a failure for policy to retry, not a substitute for it.
-The child is also killed if the task's `AbortSignal` fires, independent
-of `ceilingMs`.
+`cursor(actor, { model, timeoutMs })` is a generous wall-clock ceiling, not
+a deadline: on expiry the child is killed and the run rejects with
+`WorkerTimeoutError` (from `@veyorhq/core/actors`). This is independent of
+the machine's own `retries` policy — treat a ceiling expiry as a failure
+for policy to retry, not a substitute for it. The child is also killed if
+the task's `AbortSignal` fires, independent of `timeoutMs`.
 
-## `cursor.preset` is sugar, not a separate code path
+## `instructions` and `cwd` semantics
 
-When every actor in an assembly shares a model/cwd, `cursor.preset({...})`
-captures that once; per-call options (including `model`) shallow-merge
-over the preset with the per-call value winning. No behavior differs from
-calling `cursor()` directly with the same merged options.
+`instructions` is prepended to the prompt text (there is no CLI flag for
+it); `cwd` is passed both as the spawned process's own `cwd` and as
+`--workspace` — see the "docs-derived" section above for why both are
+sent.
+
+## Errors are `@veyorhq/core/actors`' shared family, not per-adapter classes
+
+Failures surface as `WorkerExecutionError` (nonzero exit), `WorkerOutputError`
+(`phase: "parse"` for extraction/malformed JSON, `phase: "validation"` for a
+contract mismatch, `cause` carries the parse error or issues), or
+`WorkerTimeoutError` (ceiling expiry) — discriminate on `_tag`, not on a
+`Cursor*Error` class; there is no such class in this adapter anymore.
+
+## `preset(cursor, ...)` is sugar, not a separate code path
+
+When every actor in an assembly shares a model/cwd, `preset(cursor, {...})`
+(from `@veyorhq/core/actors`) captures that once; per-call options
+(including `model`) shallow-merge over the preset with the per-call value
+winning. No behavior differs from calling `cursor()` directly with the
+same merged options.
 
 ## Where to look next
 

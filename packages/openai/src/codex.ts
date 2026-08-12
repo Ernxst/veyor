@@ -1,46 +1,28 @@
 import { NodeServices } from "@effect/platform-node";
-import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Actor } from "@veyorhq/core";
+import type { Worker, WorkerOptions } from "@veyorhq/core/actors";
+import { WorkerExecutionError, WorkerOutputError, WorkerTimeoutError } from "@veyorhq/core/actors";
 import { getJsonSchema } from "@veyorhq/core/schema";
 import { JsonParse, JsonStringify } from "@veyorhq/core/schema/effect";
-import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
-export interface CodexOptions {
+/** Options for {@link codex}. */
+export interface CodexOptions extends WorkerOptions {
+  /** The Codex model id, passed straight through to `--model`. */
+  readonly model: string;
+  /** Set via `-c model_reasoning_effort=...`. */
   readonly effort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+  /** Set via `-c model_verbosity=...`. */
   readonly verbosity?: "low" | "medium" | "high";
+  /** Prepended to the assignment prompt before it is sent to `codex exec`. */
   readonly instructions?: string;
+  /** The Codex process's spawn working directory; Codex has no separate confinement flag. */
   readonly cwd?: string;
+  /** Passed as `--sandbox`; defaults to `"workspace-write"`. */
   readonly sandbox?: "read-only" | "workspace-write" | "danger-full-access";
-  /**
-   * Absolute wall-clock bound on the whole invocation. When it elapses the
-   * child process is killed and the run rejects with {@link CodexTimeoutError}.
-   */
-  readonly ceilingMs?: number;
-}
-
-export class CodexExecutionError extends Data.TaggedError("CodexExecutionError")<{
-  readonly exitCode: number | null;
-  readonly stderr: string;
-}> {}
-
-export class CodexJsonError extends Data.TaggedError("CodexJsonError")<{
-  readonly cause: unknown;
-}> {}
-
-export class CodexValidationError extends Data.TaggedError("CodexValidationError")<{
-  readonly issues: ReadonlyArray<StandardSchemaV1.Issue>;
-}> {}
-
-export class CodexTimeoutError extends Data.TaggedError("CodexTimeoutError")<{
-  readonly ceilingMs: number;
-}> {
-  override get message(): string {
-    return `codex exec exceeded its ${this.ceilingMs}ms ceiling and was killed`;
-  }
 }
 
 /** A single change reported inside a `file_change` item. */
@@ -210,13 +192,27 @@ function processCodexLine(line: string, report: ReportFn | undefined, throttle: 
 }
 
 /**
+ * Runs a Veyor actor through the local Codex CLI (`codex exec`) with
+ * schema-enforced structured output.
  * Based on https://mintlify.wiki/openai/codex/cli/exec
+ *
+ * @example Direct call
+ * ```ts
+ * const PlannerImpl = codex(Planner, { model: "gpt-5.6-sol", effort: "xhigh" });
+ * ```
+ *
+ * @example Shared configuration via `preset`
+ * ```ts
+ * import { preset } from "@veyorhq/core/actors";
+ *
+ * const planWorker = preset(codex, { model: "gpt-5.6-sol", effort: "xhigh" });
+ * const PlannerImpl = planWorker(Planner, { instructions: "..." });
+ * ```
  */
-function codexImpl<A extends Actor.Any>(
+export const codex: Worker<CodexOptions> = (<A extends Actor.Any>(
   actor: A,
-  model: string,
-  options: CodexOptions = {}
-): Actor.ImplementationOf<A> {
+  options: CodexOptions
+): Actor.ImplementationOf<A> => {
   const output = actor.contract.Output;
   const json = getJsonSchema(output);
 
@@ -227,14 +223,16 @@ function codexImpl<A extends Actor.Any>(
         const fs = yield* FileSystem.FileSystem;
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-        yield* Effect.logDebug(`[codex][${model}] Creating temporary directory`);
+        yield* Effect.logDebug(`[codex][${options.model}] Creating temporary directory`);
         const directory = yield* fs.makeTempDirectoryScoped({ prefix: "veyor-codex-" });
-        yield* Effect.logDebug(`[codex][${model}] Created temporary directory`);
+        yield* Effect.logDebug(`[codex][${options.model}] Created temporary directory`);
 
         const schemaFile = `${directory}/${actor.name}.output.schema.json`;
         const outputFile = `${directory}/${actor.name}.output.json`;
 
-        yield* Effect.logDebug(`[codex][${model}] Writing output JSON schema to ${schemaFile}`);
+        yield* Effect.logDebug(
+          `[codex][${options.model}] Writing output JSON schema to ${schemaFile}`
+        );
         const jsonSchema = json["~standard"].jsonSchema.output({ target: "draft-07" });
         const schemaStr = yield* JsonStringify(jsonSchema);
         yield* fs.writeFileString(schemaFile, schemaStr);
@@ -244,9 +242,9 @@ function codexImpl<A extends Actor.Any>(
           .filter(Boolean)
           .join("\n\n");
 
-        const args = buildCodexArgs(model, options, schemaFile, outputFile);
+        const args = buildCodexArgs(options, schemaFile, outputFile);
 
-        yield* Effect.logDebug(`[codex][${model}] args: ${args.join(" ")}`);
+        yield* Effect.logDebug(`[codex][${options.model}] args: ${args.join(" ")}`);
         args.push(prompt);
 
         const handle = yield* spawner.spawn(ChildProcess.make("codex", args, { cwd: options.cwd }));
@@ -271,87 +269,51 @@ function codexImpl<A extends Actor.Any>(
         );
 
         if (exitCode !== ChildProcessSpawner.ExitCode(0)) {
-          return yield* new CodexExecutionError({ exitCode, stderr });
+          return yield* Effect.fail(WorkerExecutionError({ actor: actor.name, exitCode, stderr }));
         }
 
         const result = yield* fs.readFileString(outputFile).pipe(
-          Effect.flatMap((json) => JsonParse(json)),
+          Effect.flatMap((rawJson) =>
+            JsonParse(rawJson).pipe(
+              Effect.mapError((cause) =>
+                WorkerOutputError({ actor: actor.name, phase: "parse", cause })
+              )
+            )
+          ),
           Effect.flatMap((raw) =>
             Effect.tryPromise({
               try: () => Promise.resolve(output["~standard"].validate(raw)),
-              catch: (cause) => new CodexJsonError({ cause }),
+              catch: (cause) => WorkerOutputError({ actor: actor.name, phase: "parse", cause }),
             })
           )
         );
 
         if (result.issues === undefined) return result.value;
-        return yield* new CodexValidationError({ issues: result.issues });
+        return yield* Effect.fail(
+          WorkerOutputError({ actor: actor.name, phase: "validation", cause: result.issues })
+        );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
       // `Effect.timeout*` interrupts the source effect on expiry, which closes the scope above and
       // kills the spawned child process via its `acquireRelease` finalizer — the same mechanism that
       // already kills the process when `task.signal` aborts (handled by `runPromise`'s `signal` option).
-      const ceilingMs = options.ceilingMs;
+      const timeoutMs = options.timeoutMs;
       const bounded =
-        ceilingMs === undefined
+        timeoutMs === undefined
           ? program
           : program.pipe(
               Effect.timeoutOrElse({
-                duration: ceilingMs,
-                orElse: () => new CodexTimeoutError({ ceilingMs }),
+                duration: timeoutMs,
+                orElse: () => Effect.fail(WorkerTimeoutError({ actor: actor.name, timeoutMs })),
               })
             );
 
       return Effect.runPromise(bounded, { signal: task.signal });
     },
   };
-}
+}) as Worker<CodexOptions>;
 
-/** A `codex.preset` configuration: {@link CodexOptions} plus the model it captures. */
-export interface CodexPreset extends CodexOptions {
-  readonly model: string;
-}
-
-/**
- * Captures invariant worker configuration (model, effort, sandbox, ...) once, returning a
- * constructor for per-actor use:
- *
- * ```ts
- * const worker = codex.preset({ model: "gpt-5.6-sol", effort: "xhigh" });
- * const PlannerImpl = worker(Planner, { instructions: "..." });
- * ```
- *
- * Per-call options shallow-merge over the preset, with per-call winning — including `model`, which
- * `codex()` otherwise takes as a separate positional parameter. Sugar over {@link codex}; no logic
- * is duplicated.
- */
-function codexPresetImpl(preset: CodexPreset) {
-  const { model: presetModel, ...presetOptions } = preset;
-  return function worker<A extends Actor.Any>(
-    actor: A,
-    options: Partial<CodexPreset> = {}
-  ): Actor.ImplementationOf<A> {
-    const { model = presetModel, ...rest } = options;
-    return codexImpl(actor, model, { ...presetOptions, ...rest });
-  };
-}
-
-/** The callable signature of {@link codex} together with its {@link codex.preset} method. */
-export interface CodexWorker {
-  <A extends Actor.Any>(actor: A, model: string, options?: CodexOptions): Actor.ImplementationOf<A>;
-  readonly preset: (
-    preset: CodexPreset
-  ) => <A extends Actor.Any>(actor: A, options?: Partial<CodexPreset>) => Actor.ImplementationOf<A>;
-}
-
-export const codex: CodexWorker = Object.assign(codexImpl, { preset: codexPresetImpl });
-
-function buildCodexArgs(
-  model: string,
-  options: CodexOptions,
-  schemaFile: string,
-  outputFile: string
-): string[] {
+function buildCodexArgs(options: CodexOptions, schemaFile: string, outputFile: string): string[] {
   const args = [
     "exec",
     "--full-auto",
@@ -365,7 +327,7 @@ function buildCodexArgs(
     "--sandbox",
     options.sandbox ?? "workspace-write",
     "--model",
-    model,
+    options.model,
   ];
 
   if (options.effort !== undefined) {

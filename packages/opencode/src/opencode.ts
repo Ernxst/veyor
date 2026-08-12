@@ -1,40 +1,25 @@
 import { NodeServices } from "@effect/platform-node";
-import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Actor } from "@veyorhq/core";
+import type { Worker, WorkerOptions } from "@veyorhq/core/actors";
+import { WorkerExecutionError, WorkerOutputError, WorkerTimeoutError } from "@veyorhq/core/actors";
 import { getJsonSchema } from "@veyorhq/core/schema";
 import { JsonParse, JsonStringify } from "@veyorhq/core/schema/effect";
 import * as Clock from "effect/Clock";
-import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
-export interface OpencodeOptions {
+/** Options for {@link opencode}. */
+export interface OpencodeOptions extends WorkerOptions {
+  /** The opencode model id, addressed as `provider/model`, passed straight through to `--model`. */
+  readonly model: string;
+  /** Prepended to the assignment prompt before it is sent to `opencode run`. */
   readonly instructions?: string;
+  /** Passed as `--dir` — opencode resolves its own working directory and ignores the child process's `cwd`. */
   readonly cwd?: string;
   /** A named opencode agent configuration to run under. */
   readonly agent?: string;
-  /** Absolute wall-clock bound; on expiry the child is killed and the run rejects. */
-  readonly ceilingMs?: number;
 }
-
-export class OpencodeExecutionError extends Data.TaggedError("OpencodeExecutionError")<{
-  readonly exitCode: number | null;
-  readonly stderr: string;
-}> {}
-
-export class OpencodeJsonError extends Data.TaggedError("OpencodeJsonError")<{
-  readonly cause: unknown;
-}> {}
-
-export class OpencodeValidationError extends Data.TaggedError("OpencodeValidationError")<{
-  readonly issues: ReadonlyArray<StandardSchemaV1.Issue>;
-}> {}
-
-export class OpencodeCeilingError extends Data.TaggedError("OpencodeCeilingError")<{
-  readonly ceilingMs: number;
-  readonly message: string;
-}> {}
 
 /**
  * Runs a Veyor actor through the local opencode CLI in non-interactive mode
@@ -42,12 +27,24 @@ export class OpencodeCeilingError extends Data.TaggedError("OpencodeCeilingError
  * is stated in the prompt and enforced by validation — a failure throws, and
  * the machine's retry policy re-invokes the worker.
  * Based on https://opencode.ai/docs/cli/
+ *
+ * @example Direct call
+ * ```ts
+ * const ImplementerImpl = opencode(Implementer, { model: "opencode/deepseek-v4-flash-free" });
+ * ```
+ *
+ * @example Shared configuration via `preset`
+ * ```ts
+ * import { preset } from "@veyorhq/core/actors";
+ *
+ * const worker = preset(opencode, { model: "opencode/deepseek-v4-flash-free", cwd: "/tmp/veyor-voyage" });
+ * const ImplementerImpl = worker(Implementer, { instructions: "..." });
+ * ```
  */
-function opencodeImpl<A extends Actor.Any>(
+export const opencode: Worker<OpencodeOptions> = (<A extends Actor.Any>(
   actor: A,
-  model: string,
-  options: OpencodeOptions = {}
-): Actor.ImplementationOf<A> {
+  options: OpencodeOptions
+): Actor.ImplementationOf<A> => {
   const output = actor.contract.Output;
   const json = getJsonSchema(output);
 
@@ -71,7 +68,7 @@ function opencodeImpl<A extends Actor.Any>(
           .filter(Boolean)
           .join("\n\n");
 
-        const args = buildOpencodeArgs(model, options, prompt);
+        const args = buildOpencodeArgs(options, prompt);
 
         // opencode merges piped stdin into the prompt and waits for EOF, so
         // an open stdin pipe would hang the run — close it explicitly.
@@ -99,36 +96,34 @@ function opencodeImpl<A extends Actor.Any>(
         );
 
         if (exitCode !== ChildProcessSpawner.ExitCode(0)) {
-          return yield* new OpencodeExecutionError({ exitCode, stderr });
+          return yield* Effect.fail(WorkerExecutionError({ actor: actor.name, exitCode, stderr }));
         }
 
         const raw = yield* JsonParse(extractJson(narrator.textParts.join(""))).pipe(
-          Effect.mapError((cause) => new OpencodeJsonError({ cause }))
+          Effect.mapError((cause) =>
+            WorkerOutputError({ actor: actor.name, phase: "parse", cause })
+          )
         );
 
         const result = yield* Effect.tryPromise({
           try: () => Promise.resolve(output["~standard"].validate(raw)),
-          catch: (cause) => new OpencodeJsonError({ cause }),
+          catch: (cause) => WorkerOutputError({ actor: actor.name, phase: "parse", cause }),
         });
 
         if (result.issues === undefined) return result.value;
-        return yield* new OpencodeValidationError({ issues: result.issues });
+        return yield* Effect.fail(
+          WorkerOutputError({ actor: actor.name, phase: "validation", cause: result.issues })
+        );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
-      const ceilingMs = options.ceilingMs;
+      const timeoutMs = options.timeoutMs;
       const bounded =
-        ceilingMs === undefined
+        timeoutMs === undefined
           ? program
           : program.pipe(
               Effect.timeoutOrElse({
-                duration: ceilingMs,
-                orElse: () =>
-                  Effect.fail(
-                    new OpencodeCeilingError({
-                      ceilingMs,
-                      message: `opencode run exceeded ceiling of ${ceilingMs}ms`,
-                    })
-                  ),
+                duration: timeoutMs,
+                orElse: () => Effect.fail(WorkerTimeoutError({ actor: actor.name, timeoutMs })),
               })
             );
 
@@ -138,57 +133,9 @@ function opencodeImpl<A extends Actor.Any>(
       return Effect.runPromise(bounded, { signal: task.signal });
     },
   };
-}
+}) as Worker<OpencodeOptions>;
 
-/** An `opencode.preset` configuration: {@link OpencodeOptions} plus the model it captures. */
-export interface OpencodePreset extends OpencodeOptions {
-  readonly model: string;
-}
-
-/**
- * Captures invariant worker configuration (model, cwd, agent, ...) once, returning a constructor
- * for per-actor use:
- *
- * ```ts
- * const worker = opencode.preset({ model: FREE, cwd: workspace });
- * const ImplementerImpl = worker(Implementer, { instructions: "..." });
- * ```
- *
- * Per-call options shallow-merge over the preset, with per-call winning — including `model`, which
- * `opencode()` otherwise takes as a separate positional parameter. Sugar over {@link opencode}; no
- * logic is duplicated.
- */
-function opencodePresetImpl(preset: OpencodePreset) {
-  const { model: presetModel, ...presetOptions } = preset;
-  return function worker<A extends Actor.Any>(
-    actor: A,
-    options: Partial<OpencodePreset> = {}
-  ): Actor.ImplementationOf<A> {
-    const { model = presetModel, ...rest } = options;
-    return opencodeImpl(actor, model, { ...presetOptions, ...rest });
-  };
-}
-
-/** The callable signature of {@link opencode} together with its {@link opencode.preset} method. */
-export interface OpencodeWorker {
-  <A extends Actor.Any>(
-    actor: A,
-    model: string,
-    options?: OpencodeOptions
-  ): Actor.ImplementationOf<A>;
-  readonly preset: (
-    preset: OpencodePreset
-  ) => <A extends Actor.Any>(
-    actor: A,
-    options?: Partial<OpencodePreset>
-  ) => Actor.ImplementationOf<A>;
-}
-
-export const opencode: OpencodeWorker = Object.assign(opencodeImpl, {
-  preset: opencodePresetImpl,
-});
-
-function buildOpencodeArgs(model: string, options: OpencodeOptions, prompt: string): string[] {
+function buildOpencodeArgs(options: OpencodeOptions, prompt: string): string[] {
   const flags: readonly (readonly [flag: string, value: string | undefined])[] = [
     // opencode resolves its working directory itself and ignores the child
     // process cwd — --dir is the sanctioned way to confine it.
@@ -199,7 +146,7 @@ function buildOpencodeArgs(model: string, options: OpencodeOptions, prompt: stri
   return [
     "run",
     "--model",
-    model,
+    options.model,
     // --format json streams one JSON event per line (step/tool/text) as the
     // run progresses, instead of buffering ANSI-formatted output — this is
     // what drives task.report narration below.
