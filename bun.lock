@@ -46,7 +46,7 @@
     },
     "packages/ai-effect": {
       "name": "@veyorhq/ai-effect",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@veyorhq/core": "workspace:*",
         "effect": "4.0.0-beta.103",
@@ -71,7 +71,7 @@
     },
     "packages/anthropic": {
       "name": "@veyorhq/anthropic",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@effect/ai-anthropic": "4.0.0-beta.107",
         "@effect/platform-node": "4.0.0-beta.103",
@@ -101,7 +101,7 @@
     },
     "packages/cli": {
       "name": "@veyorhq/cli",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "bin": {
         "veyor": "./dist/cli.mjs",
       },
@@ -129,8 +129,9 @@
     },
     "packages/core": {
       "name": "@veyorhq/core",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
+        "@effect/platform-node": "4.0.0-beta.103",
         "@sinclair/typebox": "0.34.52",
         "@standard-schema/spec": "1.1.0",
         "@valibot/to-json-schema": "1.7.1",
@@ -154,7 +155,7 @@
     },
     "packages/cursor": {
       "name": "@veyorhq/cursor",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@effect/platform-node": "4.0.0-beta.103",
         "@standard-schema/spec": "1.1.0",
@@ -182,7 +183,7 @@
     },
     "packages/openai": {
       "name": "@veyorhq/openai",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@effect/ai-openai": "4.0.0-beta.103",
         "@effect/platform-node": "4.0.0-beta.103",
@@ -212,7 +213,7 @@
     },
     "packages/opencode": {
       "name": "@veyorhq/opencode",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@effect/platform-node": "4.0.0-beta.103",
         "@standard-schema/spec": "1.1.0",
