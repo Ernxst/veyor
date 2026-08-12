@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/turbo/schema.json",
-  "globalPassThroughEnv": ["VEYOR_WORKSPACE"],
+  "globalPassThroughEnv": ["VEYOR_WORKSPACE", "HERDR_PANE_ID", "HERDR_SOCKET_PATH"],
   "tasks": {
     "//#fmt": {
       "cache": false,

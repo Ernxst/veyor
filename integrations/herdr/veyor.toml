@@ -1,4 +1,8 @@
-# herdr agent-detection manifest for `veyor run`.
+# herdr agent-detection manifest for `veyor run` — reference/fallback only:
+# veyor now reports its state natively over herdr's socket API (see
+# docs/herdr.md), so this screen-detection manifest is superseded for
+# veyor >= the release that shipped native reporting; kept for older
+# veyor and for when herdr's socket isn't reachable.
 #
 # Install: cp integrations/herdr/veyor.toml ~/.config/herdr/agent-detection/veyor.toml
 # Then run veyor inside herdr with the agent hint, e.g.:

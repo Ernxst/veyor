@@ -351,6 +351,48 @@ describe("assemble().run", () => {
     });
   });
 
+  it("marks an interactive worker's invoke event, and leaves a deterministic one's bare", async () => {
+    const Context = schema(Schema.Struct({}));
+    const Output = schema(Schema.Struct({ outcome: Schema.Literal("completed") }));
+    const Human = actor("human", { context: Context, input: Empty, output: Output });
+    const Worker = actor("worker", { context: Context, input: Empty, output: Output });
+
+    const Blueprint = machine({
+      id: "interactive-marking",
+      initial: "ask",
+      context: Context,
+      tasks: [task("ask", assign(Human)), task("work", assign(Worker)), sink("done")],
+      transitions: [
+        transition("ask", "work", { on: "completed" }),
+        transition("work", "done", { on: "completed" }),
+      ],
+    });
+
+    // The marker is data set by `prompt()`; simulated here without touching stdin
+    // by spreading it onto a deterministic implementation, frozen as `prompt()` does.
+    const human = deterministic(Human, () => ({ outcome: "completed" as const }));
+    const interactiveHuman = Object.freeze({ ...human, interactive: true as const });
+    const worker = deterministic(Worker, () => ({ outcome: "completed" as const }));
+
+    const observer = vi.fn();
+    await assemble(Blueprint, interactiveHuman, worker).run({}, { observer });
+
+    expect(observer).toHaveBeenCalledTimes(6);
+    expect(observer).toHaveBeenNthCalledWith(1, {
+      type: "invoke",
+      task: "ask",
+      actor: "human",
+      input: undefined,
+      interactive: true,
+    });
+    expect(observer).toHaveBeenNthCalledWith(3, {
+      type: "invoke",
+      task: "work",
+      actor: "worker",
+      input: undefined,
+    });
+  });
+
   it("rejects when every matching transition's guard refuses", async () => {
     const Context = schema(Schema.Struct({}));
     const Worker = actor("worker", {

@@ -98,6 +98,8 @@ export declare namespace Machine {
         readonly actor: string;
         /** The invocation input derived from context by the assignment. */
         readonly input: unknown;
+        /** Set when the concrete implementation is `interactive` — waiting on a human, not running unattended. */
+        readonly interactive?: true;
         readonly replayed?: true;
       }
     | {

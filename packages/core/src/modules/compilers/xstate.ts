@@ -116,15 +116,19 @@ function compileActors(
               observer?.({ type: "retry", task: task.name, attempt: input.meta.retryCount });
             }
 
+            const interactive = concrete.interactive;
+
             const recorded = replay.next(task.name, actor);
             if (recorded !== undefined) {
-              observer?.({
-                type: "invoke",
-                task: task.name,
-                actor,
-                input: input.input,
-                replayed: true,
-              });
+              observer?.(
+                invokeEvent({
+                  task: task.name,
+                  actor,
+                  input: input.input,
+                  interactive,
+                  replayed: true,
+                })
+              );
               return validateReplayedOutput(assignment, task.name, actor, recorded.output).then(
                 (output) => {
                   observer?.({
@@ -141,7 +145,7 @@ function compileActors(
               );
             }
 
-            observer?.({ type: "invoke", task: task.name, actor, input: input.input });
+            observer?.(invokeEvent({ task: task.name, actor, input: input.input, interactive }));
             const report = (detail: string, data?: unknown): void => {
               observer?.(
                 data === undefined
@@ -178,6 +182,25 @@ function compileActors(
       ])
     )
   );
+}
+
+/** Builds an `invoke` event, carrying `interactive`/`replayed` only when set — both are optional-true fields. */
+function invokeEvent(fields: {
+  readonly task: string;
+  readonly actor: string;
+  readonly input: unknown;
+  readonly interactive: true | undefined;
+  readonly replayed?: true;
+}): Extract<Machine.RunEvent, { type: "invoke" }> {
+  const { task, actor, input, interactive, replayed } = fields;
+  return {
+    type: "invoke",
+    task,
+    actor,
+    input,
+    ...(interactive !== undefined ? { interactive } : {}),
+    ...(replayed !== undefined ? { replayed } : {}),
+  };
 }
 
 function invocationInput(assignment: Assignment.Any, runtime: Runtime): InvocationInput {

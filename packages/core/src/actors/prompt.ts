@@ -28,6 +28,7 @@ export function prompt<A extends Actor.Any>(
 ): Actor.ImplementationOf<A> {
   return Object.freeze({
     ...actor,
+    interactive: true,
     run(task) {
       const rl = createInterface({ input: stdin, output: stdout });
       return rl

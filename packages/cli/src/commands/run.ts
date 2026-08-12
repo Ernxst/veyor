@@ -3,6 +3,7 @@ import { Console, Effect, Option, type Cause, type Result } from "effect";
 import * as Schema from "effect/Schema";
 import { Command, Flag } from "effect/unstable/cli";
 import type { Assembly, VeyorConfig } from "../config.ts";
+import { herdrReporter } from "../herdr.ts";
 import { UsageError, type BuiltArg } from "../lift.ts";
 import { readRecord, teeToRecord, timestampedEventLine } from "../record.ts";
 import type { ResolvedConfig } from "../resolved.ts";
@@ -122,13 +123,22 @@ function runAndReport(
         ? teeToRecord(recordPath, machine, context, observerOf(input.json, input.quiet))
         : observerOf(input.json, input.quiet);
     const tracked = withHeartbeat(jsonMode, observer);
+    const herdr = herdrReporter();
+    const trackedWithHerdr: Tracked = {
+      observer: (event) => {
+        herdr?.observe(event);
+        tracked.observer(event);
+      },
+      stop: tracked.stop,
+    };
 
     yield* emitHeader(jsonMode, machine, resolved.name, input.seed);
 
     const startedAt = performance.now();
-    const outcome = yield* runImpl(impl, context, tracked, replay);
+    const outcome = yield* runImpl(impl, context, trackedWithHerdr, replay);
     const durationMs = performance.now() - startedAt;
 
+    herdr?.settle();
     yield* emitFooterAndFinish(config, jsonMode, durationMs, outcome);
   });
 }

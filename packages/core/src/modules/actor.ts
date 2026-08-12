@@ -41,6 +41,8 @@ export declare namespace Actor {
     Output extends Actor.Result = Actor.Result,
   > extends Actor<Name, Context, Input, Output> {
     readonly run: (task: Task.Input<Context, Input>) => Promise<Output>;
+    /** Flags a worker that waits on a human at a terminal (e.g. `prompt()`), rather than running unattended. */
+    readonly interactive?: true;
   }
 
   /** Maps a tuple of actor declarations to the tuple of implementations `assemble` expects. */

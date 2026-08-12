@@ -27,6 +27,7 @@ const InvokeEvent = Schema.Struct({
   task: Schema.String,
   actor: Schema.String,
   input: Schema.Unknown,
+  interactive: Schema.optionalKey(Schema.Literal(true)),
   replayed: Schema.optionalKey(Schema.Literal(true)),
   at,
 });
