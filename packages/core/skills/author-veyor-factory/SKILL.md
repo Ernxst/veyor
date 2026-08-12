@@ -40,6 +40,20 @@ concept.
 them (backlog queries, derived predicates). Don't split those into a
 `helpers.ts`; they belong next to the types they operate on.
 
+### Workers and presets
+
+`assemblies/*.ts` binds each actor to a worker constructor (`claude`,
+`command`, `deterministic`, ...) — that binding, not the actor or the
+blueprint, is where a concrete model, CLI, or process gets named.
+`preset(claude, { model, effort })` (from `@veyorhq/core/actors`) composes
+a configured constructor: it captures shared options once and returns a
+constructor with those options optional, still overridable per call. Every
+adapter's options extend `WorkerOptions` (`instructions`, `cwd`,
+`timeoutMs`), with per-adapter semantics (e.g. `model`, `effort`,
+`sandbox`) documented on that adapter's own options type — read
+`packages/<adapter>/README.md` or its `*-adapter-gotchas` skill before
+assuming an option behaves the same across adapters.
+
 ## Order of work
 
 Build in spine order: **model → actors → blueprint → assemblies → config.**
@@ -86,12 +100,32 @@ it in a transition guard where avoidable).
 
 Give an actor a model-backed implementation only where genuine judgment is
 being exercised — planning, review, triage, anything where "the right answer
-depends on reading the specifics." Scheduling, integration, and other
-mechanically-decidable steps (selecting the next ready backlog item, merging
-and running checks, tallying a gate) are **deterministic** — implement them
-with `deterministic()` from `@veyorhq/core/actors`, not a model call. A
-model call for a deterministic decision is not just wasted spend; it makes
-the step nondeterministic where the system needs it not to be.
+depends on reading the specifics." Scheduling and other purely in-memory
+decisions (selecting the next ready backlog item, tallying a gate) are
+**deterministic** — implement them with `deterministic()` from
+`@veyorhq/core/actors`, not a model call. A model call for a deterministic
+decision is not just wasted spend; it makes the step nondeterministic where
+the system needs it not to be.
+
+Mechanically-decidable steps that are also _effectful_ — running a test
+suite, invoking a linter, hitting a build API — aren't a fit for
+`deterministic()` (no process, no I/O); reach for `command()` instead, which
+runs an actor as a child process and lets you map its exit code straight to
+an outcome:
+
+```ts
+const gate = command(TestGate, {
+  command: () => ["npm", "test"],
+  result: (r) => ({ outcome: r.exitCode === 0 ? "passed" : "failed" }),
+});
+```
+
+`http()` is the same idea for a single HTTP call (e.g. polling a status
+endpoint or hitting a webhook) — a non-2xx status goes to its `result`
+mapper, not an error, exactly like `command()`'s exit code. `poll(inner,
+{ until, intervalMs, timeoutMs })` wraps either one to repeat until an
+output satisfies `until` or the ceiling trips — use it when the mechanical
+step is asynchronous (a CI run, a job queue) rather than immediate.
 
 ## Guards: pure and declaration-order
 
