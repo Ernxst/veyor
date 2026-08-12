@@ -66,7 +66,7 @@ describe("command", () => {
     });
 
     await expect(stalls.run(taskInput())).rejects.toThrow(
-      'Command actor "gate" exceeded its 50ms ceiling and was killed.'
+      'Worker "gate" exceeded its 50ms ceiling.'
     );
   });
 

@@ -32,8 +32,8 @@ const Blueprint = machine({
   tasks: [
     task(
       "select",
-      assign(First, ({ context }) => context.selected === "first"),
-      assign(Second, ({ context }) => context.selected === "second")
+      assign(First, { when: ({ context }) => context.selected === "first" }),
+      assign(Second, { when: ({ context }) => context.selected === "second" })
     ),
     sink("first-done"),
     sink("second-done"),
@@ -79,11 +79,7 @@ describe("XState compiler", () => {
       initial: "work",
       context: Empty,
       tasks: [
-        task(
-          "work",
-          assign(Worker, () => false),
-          assign(Worker, () => false)
-        ),
+        task("work", assign(Worker, { when: () => false }), assign(Worker, { when: () => false })),
         sink("done"),
       ],
       transitions: [transition("work", "done", { on: "completed" })],

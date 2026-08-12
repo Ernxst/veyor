@@ -85,12 +85,10 @@ function validateReplayedOutput(
   actor: string,
   output: Actor.Result
 ): Promise<Actor.Result> {
-  return validate(
-    assignment.actor.contract.Output,
-    output,
-    "replay output",
-    `${task} · ${actor}`
-  ).catch((cause: unknown) => {
+  return validate(assignment.actor.contract.Output, output, {
+    label: "replay output",
+    subject: `${task} · ${actor}`,
+  }).catch((cause: unknown) => {
     throw new Error(`Replay record holds an invalid output for "${task} · ${actor}"`, { cause });
   });
 }
@@ -273,7 +271,7 @@ function compileMultiTask(machine: Machine.Any, task: Task.Any) {
       select: {
         always: ({ context }: { context: Runtime }) => {
           const index = task.assignments.findIndex((assignment: Assignment.Any) =>
-            assignment.enabled({ ...invocationInput(assignment, context), signal: selectionSignal })
+            assignment.when({ ...invocationInput(assignment, context), signal: selectionSignal })
           );
           if (index === -1) {
             throw new Error(`Task "${task.name}" has no enabled assignment for this context.`);

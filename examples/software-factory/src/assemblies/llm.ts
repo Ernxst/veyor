@@ -146,7 +146,7 @@ Do not implement a fix or defend the current approach.
 export default assemble(
   DeliveryBlueprint,
   ...workers,
-  prompt(actors.AskUserQuestion, { format: question() }),
-  prompt(actors.UserReview, { format: review() }),
-  prompt(actors.Acceptance, { format: acceptance() })
+  prompt(actors.AskUserQuestion, { format: question }),
+  prompt(actors.UserReview, { format: review }),
+  prompt(actors.Acceptance, { format: acceptance })
 );

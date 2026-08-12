@@ -104,7 +104,7 @@ describe("http", () => {
     });
 
     await expect(check.run(taskInput())).rejects.toThrow(
-      'HTTP actor "check" exceeded its 50ms ceiling.'
+      'Worker "check" exceeded its 50ms ceiling.'
     );
   });
 

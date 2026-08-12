@@ -70,7 +70,7 @@ export default assemble(
   }),
 
   // Attended: you hold the authority boundaries while watching the maiden voyage.
-  prompt(actors.AskUserQuestion, { format: question() }),
-  prompt(actors.UserReview, { format: review() }),
-  prompt(actors.Acceptance, { format: acceptance() })
+  prompt(actors.AskUserQuestion, { format: question }),
+  prompt(actors.UserReview, { format: review }),
+  prompt(actors.Acceptance, { format: acceptance })
 );

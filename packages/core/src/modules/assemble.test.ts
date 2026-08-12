@@ -84,8 +84,8 @@ describe("assemble().run", () => {
       tasks: [
         task(
           "work",
-          assign(Junior, ({ meta }) => meta.retryCount === 0),
-          assign(Senior, ({ meta }) => meta.retryCount > 0)
+          assign(Junior, { when: ({ meta }) => meta.retryCount === 0 }),
+          assign(Senior, { when: ({ meta }) => meta.retryCount > 0 })
         ),
         sink("done"),
       ],

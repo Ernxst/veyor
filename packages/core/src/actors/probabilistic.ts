@@ -3,11 +3,15 @@ import { validate } from "../lib/schema/validate.ts";
 import type { Actor } from "../modules/actor.ts";
 import type { Task } from "../modules/task.ts";
 
+/** Relative weight per outcome name; picked with probability proportional to its share of the total. */
 export type OutcomeWeights = Readonly<Record<string, number>>;
 
 export interface ProbabilisticOptions<A extends Actor.Any = Actor.Any> {
+  /** Seeds the PRNG so runs are reproducible; omit for real randomness. */
   seed?: number;
+  /** Shorthand for `failureRate: 1 - successRate`; only one of the two may be set. */
   successRate?: number;
+  /** Probability (0–1) that the invocation throws instead of generating output. */
   failureRate?: number;
   /**
    * Weighted outcomes, or a function deriving them from the live task input —
@@ -19,6 +23,16 @@ export interface ProbabilisticOptions<A extends Actor.Any = Actor.Any> {
     | ((task: Task.Input<Actor.ContextOf<A>, Actor.InputOf<A>>) => OutcomeWeights);
 }
 
+/**
+ * A worker constructor that fabricates output from the actor's output schema
+ * instead of running anything real — for prototyping a blueprint's shape and
+ * routing before workers exist.
+ *
+ * @example
+ * ```ts
+ * const reviewer = probabilistic(Reviewer, { outcomes: { approved: 3, rejected: 1 } });
+ * ```
+ */
 export function probabilistic<A extends Actor.Any>(
   actor: A,
   options: ProbabilisticOptions<A> = {}
@@ -30,16 +44,16 @@ export function probabilistic<A extends Actor.Any>(
   const output = actor.contract.Output;
   const json = output["~standard"].jsonSchema.output({ target: "draft-2020-12" });
 
-  return {
+  return Object.freeze({
     ...actor,
     // @effect-diagnostics-next-line asyncFunction:off
     async run(task) {
       maybeFail(getFailureRate(options), rand, actor.name);
       const raw = await generateOutput(options, json, rand, task);
 
-      return await validate(output, raw, "probabilistic output", actor.name);
+      return await validate(output, raw, { label: "probabilistic output", subject: actor.name });
     },
-  };
+  });
 }
 
 function validateRate(rate: number | undefined, name: "successRate" | "failureRate"): void {

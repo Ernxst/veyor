@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import { validate } from "../lib/schema/validate.ts";
 import type { Promisable } from "../lib/types.ts";
 import type { Actor } from "../modules/actor.ts";
+import { WorkerTimeoutError } from "./errors.ts";
 
 export interface PollOptions<A extends Actor.Any> {
   /** Stop when true of the inner output. */
@@ -13,15 +14,6 @@ export interface PollOptions<A extends Actor.Any> {
   readonly timeoutMs: number;
   /** Optional domain outcome for "still not done at the ceiling" — validated against the contract. Default: reject with a ceiling error naming the actor. */
   readonly onTimeout?: () => Promisable<unknown>;
-}
-
-class PollCeilingError extends Data.TaggedError("PollCeilingError")<{
-  readonly actor: string;
-  readonly timeoutMs: number;
-}> {
-  override get message(): string {
-    return `Poll actor "${this.actor}" did not settle within its ${this.timeoutMs}ms ceiling.`;
-  }
 }
 
 /** Wraps a rejection from `inner.run` or `onTimeout` so it can travel the Effect error channel typed, unchanged. */
@@ -35,12 +27,25 @@ const currentTimeMillis = Effect.clockWith((clock) =>
   Effect.succeed(clock.currentTimeMillisUnsafe())
 );
 
-/** Repeatedly runs `inner`, stopping once `until` accepts an output or the ceiling is exceeded. */
+/**
+ * Repeatedly runs `inner`, stopping once `until` accepts an output or the
+ * `timeoutMs` ceiling is exceeded. A rejection from `inner.run` propagates
+ * unchanged and stops polling immediately — it is not retried.
+ *
+ * @example
+ * ```ts
+ * const jobStatus = poll(http(JobStatus, { request, result }), {
+ *   until: (output) => output.outcome !== "pending",
+ *   intervalMs: 2_000,
+ *   timeoutMs: 60_000,
+ * });
+ * ```
+ */
 export function poll<A extends Actor.Any>(
   inner: Actor.ImplementationOf<A>,
   options: PollOptions<A>
 ): Actor.ImplementationOf<A> {
-  return {
+  return Object.freeze<Actor.ImplementationOf<A>>({
     ...inner,
     run(task) {
       const program = Effect.gen(function* () {
@@ -64,7 +69,7 @@ export function poll<A extends Actor.Any>(
       const bounded = program.pipe(
         Effect.timeoutOrElse({
           duration: timeoutMs,
-          orElse: () => new PollCeilingError({ actor: inner.name, timeoutMs }),
+          orElse: () => Effect.fail(WorkerTimeoutError({ actor: inner.name, timeoutMs })),
         })
       );
 
@@ -72,7 +77,7 @@ export function poll<A extends Actor.Any>(
         onTimeout === undefined
           ? bounded
           : bounded.pipe(
-              Effect.catchTag("PollCeilingError", () =>
+              Effect.catchTag("WorkerTimeoutError", () =>
                 Effect.tryPromise({
                   try: () => resolveFallback(inner, onTimeout),
                   catch: (cause) => new PollWrappedError({ cause }),
@@ -85,7 +90,7 @@ export function poll<A extends Actor.Any>(
         throw error instanceof PollWrappedError ? error.cause : error;
       });
     },
-  };
+  });
 }
 
 // @effect-diagnostics-next-line asyncFunction:off
@@ -94,5 +99,8 @@ async function resolveFallback<A extends Actor.Any>(
   onTimeout: () => Promisable<unknown>
 ): Promise<Actor.OutputOf<A>> {
   const raw = await onTimeout();
-  return await validate(inner.contract.Output, raw, "poll timeout output", inner.name);
+  return await validate(inner.contract.Output, raw, {
+    label: "poll timeout output",
+    subject: inner.name,
+  });
 }

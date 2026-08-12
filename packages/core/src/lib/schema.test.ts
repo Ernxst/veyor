@@ -14,12 +14,14 @@ describe("schema adapters", () => {
   it("validates Effect schemas and exposes their output JSON Schema", async () => {
     const contract = effectSchema(Schema.Struct({ name: Schema.String }));
 
-    await expect(validate(contract, { name: "Veyor" }, "input", "writer")).resolves.toStrictEqual({
+    await expect(
+      validate(contract, { name: "Veyor" }, { label: "input", subject: "writer" })
+    ).resolves.toStrictEqual({
       name: "Veyor",
     });
-    await expect(validate(contract, { name: 1 }, "input", "writer")).rejects.toThrow(
-      'The input for "writer" does not match its schema: {"name":1}'
-    );
+    await expect(
+      validate(contract, { name: 1 }, { label: "input", subject: "writer" })
+    ).rejects.toThrow('The input for "writer" does not match its schema: {"name":1}');
     expect(contract["~standard"].jsonSchema.output({ target: "draft-2020-12" })).toMatchObject({
       properties: { name: { type: "string" } },
       required: ["name"],
@@ -30,12 +32,14 @@ describe("schema adapters", () => {
   it("adapts TypeBox schemas for validation and JSON Schema generation", async () => {
     const contract = typebox(Type.Object({ attempts: Type.Integer({ minimum: 0 }) }));
 
-    await expect(validate(contract, { attempts: 2 }, "context", "factory")).resolves.toStrictEqual({
+    await expect(
+      validate(contract, { attempts: 2 }, { label: "context", subject: "factory" })
+    ).resolves.toStrictEqual({
       attempts: 2,
     });
-    await expect(validate(contract, { attempts: -1 }, "context", "factory")).rejects.toThrow(
-      'The context for "factory" does not match its schema: {"attempts":-1}'
-    );
+    await expect(
+      validate(contract, { attempts: -1 }, { label: "context", subject: "factory" })
+    ).rejects.toThrow('The context for "factory" does not match its schema: {"attempts":-1}');
     expect(contract["~standard"].jsonSchema.output({ target: "draft-2020-12" })).toMatchObject({
       properties: { attempts: { minimum: 0, type: "integer" } },
       type: "object",
@@ -48,12 +52,12 @@ describe("schema adapters", () => {
     const typeboxContract = getJsonSchema(Type.Object({ name: Type.String() }));
 
     await expect(
-      validate(valibotContract, { name: "Veyor" }, "input", "writer")
+      validate(valibotContract, { name: "Veyor" }, { label: "input", subject: "writer" })
     ).resolves.toStrictEqual({
       name: "Veyor",
     });
     await expect(
-      validate(typeboxContract, { name: "Veyor" }, "input", "writer")
+      validate(typeboxContract, { name: "Veyor" }, { label: "input", subject: "writer" })
     ).resolves.toStrictEqual({
       name: "Veyor",
     });

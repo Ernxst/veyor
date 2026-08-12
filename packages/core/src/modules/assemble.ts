@@ -39,18 +39,32 @@ function ensureCompleteActors(machine: Machine.Any, actors: readonly Actor.Impl[
   }
 }
 
+/**
+ * Binds a machine's declared actors to concrete implementations, returning a
+ * runnable `Machine.Impl`. Fails at compile time (and again at runtime, for
+ * erased or plain-JS callers) if an implementation is missing.
+ *
+ * @example
+ * ```ts
+ * const factory = assemble(Blueprint, command(Reviewer, { command: () => [...], result: () => ... }));
+ * const { task, context } = await factory.run({ diff: "..." });
+ * ```
+ */
 export function assemble<M extends Machine.Any, const Actors extends Actor.Assemble<M["actors"]>>(
   machine: M,
   ...actors: Actors & CompleteActors<M["actors"], Actors>
 ): Machine.Impl<M> {
   ensureCompleteActors(machine, actors);
 
-  return {
+  return Object.freeze<Machine.Impl<M>>({
     def: machine,
     // @effect-diagnostics-next-line asyncFunction:off
     async run(context, options) {
       const fsm = compile(machine, actors, options);
-      const input = await validate(machine.contract.Context, context, "context", machine.id);
+      const input = await validate(machine.contract.Context, context, {
+        label: "context",
+        subject: machine.id,
+      });
 
       const running = createActor(fsm, { input });
 
@@ -85,5 +99,5 @@ export function assemble<M extends Machine.Any, const Actors extends Actor.Assem
         context: runtime.user as Machine.ContextOf<M>,
       };
     },
-  };
+  });
 }

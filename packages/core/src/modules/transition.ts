@@ -1,6 +1,7 @@
 import type { Meta } from "../lib/types.ts";
 import type { Task } from "./task.ts";
 
+/** An edge from one task to another, taken when the source task's actor emits the matching outcome. */
 export interface Transition<
   From extends string = string,
   To extends string = string,
@@ -24,6 +25,7 @@ export declare namespace Transition {
   // oxlint-disable-next-line typescript/no-explicit-any
   export type Any = Transition<string, string, string, any>;
 
+  /** The outcome to route on, and an optional context guard, for `transition(from, to, options)`. */
   export interface Options<On extends string, Context = unknown> {
     readonly on: On;
     readonly when?: (context: Context) => boolean;
@@ -39,11 +41,21 @@ export declare namespace Transition {
     Tasks[number][typeof Meta]["Context"]
   >;
 
+  /** The transition shape a machine's `transitions` array must satisfy, typed per source task's outcomes. */
   export type From<Tasks extends readonly Task.Any[]> = readonly {
     [From in Exclude<Task.NamesOf<Tasks>, Task.SinkNamesOf<Tasks>>]: FromTask<Tasks, From>;
   }[Exclude<Task.NamesOf<Tasks>, Task.SinkNamesOf<Tasks>>][];
 }
 
+/**
+ * Declares a transition from one task to another on a named outcome.
+ *
+ * @example
+ * ```ts
+ * transition("review", "done", { on: "approved" });
+ * transition("review", "work", { on: "approved", when: (ctx) => ctx.blocked });
+ * ```
+ */
 export function transition<
   const From extends string,
   const To extends string,

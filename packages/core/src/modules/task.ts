@@ -5,6 +5,7 @@ import type { Assignment } from "./assignment.ts";
 const Sink: unique symbol = Symbol.for("Veyor.Sink");
 
 // TODO: support a machine calling itself to build a real factory
+/** A named state in a machine, with the actor assignment(s) eligible to run there. */
 export interface Task<
   Name extends string = string,
   Context = unknown,
@@ -16,6 +17,7 @@ export interface Task<
   readonly assignments: Assignments;
 }
 
+/** A terminal task: no assignments, no outgoing transitions — a machine run ends here. */
 // oxlint-disable-next-line typescript/no-explicit-any -- ctx doesn't need to match against machine as it has no actor
 export interface Sink<Name extends string = string, Context = any> extends Task<
   Name,
@@ -42,10 +44,12 @@ export declare namespace Task {
   >;
   export type OutcomesOf<T extends Any> = Actor.OutcomeOf<T["assignments"][number]["actor"]>;
 
+  /** How many times the current task invocation has already been retried after a failure. */
   export interface ExecutionMeta {
     readonly retryCount: number;
   }
 
+  /** What a worker's `run` receives: the derived input, live context, and this invocation's plumbing. */
   export interface Input<Context, Input> {
     readonly meta: ExecutionMeta;
     readonly context: Context;
@@ -60,6 +64,16 @@ export declare namespace Task {
   }
 }
 
+/**
+ * Declares a task: a named state plus the actor assignment(s) that can run
+ * there. Pass several assignments to model tiers — the first eligible one
+ * (per its `when`) runs.
+ *
+ * @example
+ * ```ts
+ * task("review", assign(Reviewer));
+ * ```
+ */
 export function task<
   const Name extends string,
   const Assignments extends readonly Assignment.Any[],
@@ -76,6 +90,7 @@ export function task<
   } satisfies Task<Name, Assignment.ContextOf<Assignments[number]>, Assignments>);
 }
 
+/** Declares a sink: a terminal task with no assignments and no outgoing transitions. */
 export function sink<const Name extends string>(name: Name): Sink<Name> {
   return Object.freeze({
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion
@@ -87,6 +102,7 @@ export function sink<const Name extends string>(name: Name): Sink<Name> {
   } satisfies Sink<Name>);
 }
 
+/** Whether a task is a sink (terminal, no assignments). */
 export function isSink(task: Task.Any): task is Sink {
   return Sink in task;
 }

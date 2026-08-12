@@ -3,6 +3,7 @@ import { getJsonSchema, type VeyorSchema } from "../lib/schema/index.ts";
 import { Kind, Meta } from "../lib/types.ts";
 import type { Task } from "./task.ts";
 
+/** A role in a machine — a name plus the contracts its implementation must honor; no `run` behavior yet. */
 export interface Actor<
   Name extends string = string,
   Context = unknown,
@@ -27,10 +28,12 @@ export declare namespace Actor {
   export type OutputOf<A extends Any> = A[typeof Meta]["Output"];
   export type OutcomeOf<A extends Actor.Any> = Actor.OutputOf<A>["outcome"];
 
+  /** The minimum shape of an actor's output: every result names the outcome a transition routes on. */
   export interface Result<Outcome extends string = string> {
     readonly outcome: Outcome;
   }
 
+  /** An actor bound to a concrete `run` — what worker constructors (`command`, `http`, `deterministic`, ...) produce. */
   export interface Impl<
     Name extends string = string,
     Context = unknown,
@@ -40,14 +43,17 @@ export declare namespace Actor {
     readonly run: (task: Task.Input<Context, Input>) => Promise<Output>;
   }
 
+  /** Maps a tuple of actor declarations to the tuple of implementations `assemble` expects. */
   export type ImplementationsOf<Actors extends readonly Any[]> = Actors[number] extends infer A
     ? A extends Any
       ? ImplementationOf<A>
       : never
     : never;
 
+  /** The implementations argument shape `assemble` accepts for a machine's declared actors. */
   export type Assemble<Actors extends readonly Any[]> = readonly ImplementationsOf<Actors>[];
 
+  /** The implementation type for a single actor declaration. */
   export type ImplementationOf<A extends Any> = Actor.Impl<
     A["name"],
     ContextOf<A>,
@@ -56,6 +62,19 @@ export declare namespace Actor {
   >;
 }
 
+/**
+ * Declares an actor: a name plus input/output/context contracts. Bind it to
+ * behavior with a worker constructor (`command`, `http`, `deterministic`, ...)
+ * before assigning it to a task.
+ *
+ * @example
+ * ```ts
+ * const Reviewer = actor("reviewer", {
+ *   input: schema(Schema.Struct({ diff: Schema.String })),
+ *   output: schema(Schema.Struct({ outcome: Schema.Literals(["approved", "rejected"]) })),
+ * });
+ * ```
+ */
 export function actor<
   const Name extends string,
   Input,

@@ -1,5 +1,4 @@
 import { NodeHttpClient } from "@effect/platform-node";
-import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import type { Headers as EffectHeaders } from "effect/unstable/http/Headers";
 import * as HttpBody from "effect/unstable/http/HttpBody";
@@ -11,13 +10,17 @@ import { validate } from "../lib/schema/validate.ts";
 import type { Promisable } from "../lib/types.ts";
 import type { Actor } from "../modules/actor.ts";
 import type { Task } from "../modules/task.ts";
+import { WorkerTimeoutError } from "./errors.ts";
+import type { WorkerOptions } from "./worker.ts";
 
+/** A finished HTTP response. A non-2xx `status` is not itself an error — `result` decides what it means. */
 export interface HttpResult {
   readonly status: number;
   readonly headers: Headers;
   readonly body: unknown;
 }
 
+/** The request to send; `method` defaults to `POST` when `body` is set, `GET` otherwise. */
 export interface HttpRequest {
   readonly url: string | URL;
   readonly method?: string;
@@ -26,9 +29,9 @@ export interface HttpRequest {
   readonly body?: unknown;
 }
 
-export interface HttpOptions<A extends Actor.Any> {
+export interface HttpOptions<A extends Actor.Any> extends Pick<WorkerOptions, "timeoutMs"> {
+  /** Derives the outgoing request from the task. */
   readonly request: (task: Task.Input<Actor.ContextOf<A>, Actor.InputOf<A>>) => HttpRequest;
-  readonly timeoutMs?: number;
   /** Maps the finished response to a value validated against the actor's output contract. */
   readonly result: (
     response: HttpResult,
@@ -36,24 +39,29 @@ export interface HttpOptions<A extends Actor.Any> {
   ) => Promisable<unknown>;
 }
 
-class HttpCeilingError extends Data.TaggedError("HttpCeilingError")<{
-  readonly actor: string;
-  readonly timeoutMs: number;
-}> {
-  override get message(): string {
-    return `HTTP actor "${this.actor}" exceeded its ${this.timeoutMs}ms ceiling.`;
-  }
-}
-
 const currentTimeMillis = Effect.clockWith((clock) =>
   Effect.succeed(clock.currentTimeMillisUnsafe())
 );
 
+/**
+ * A worker constructor that runs an actor as a single HTTP request: `request`
+ * derives it from the task, and `result` maps the response to the actor's
+ * output contract.
+ *
+ * @example
+ * ```ts
+ * const check = http(StatusCheck, {
+ *   request: (task) => ({ url: `https://api.example.com/checks/${task.input.id}` }),
+ *   timeoutMs: 10_000,
+ *   result: (r) => ({ outcome: r.status === 200 ? "ok" : "failed" }),
+ * });
+ * ```
+ */
 export function http<A extends Actor.Any>(
   actor: A,
   options: HttpOptions<A>
 ): Actor.ImplementationOf<A> {
-  return {
+  return Object.freeze({
     ...actor,
     run(task) {
       const program = Effect.gen(function* () {
@@ -79,7 +87,7 @@ export function http<A extends Actor.Any>(
           : program.pipe(
               Effect.timeoutOrElse({
                 duration: timeoutMs,
-                orElse: () => new HttpCeilingError({ actor: actor.name, timeoutMs }),
+                orElse: () => Effect.fail(WorkerTimeoutError({ actor: actor.name, timeoutMs })),
               })
             );
 
@@ -88,9 +96,11 @@ export function http<A extends Actor.Any>(
           throw task.signal.aborted ? new Error(`HTTP actor "${actor.name}" was aborted.`) : error;
         })
         .then((result) => options.result(result, task))
-        .then((raw) => validate(actor.contract.Output, raw, "http output", actor.name));
+        .then((raw) =>
+          validate(actor.contract.Output, raw, { label: "http output", subject: actor.name })
+        );
     },
-  };
+  });
 }
 
 function buildRequest(request: HttpRequest): HttpClientRequest.HttpClientRequest {

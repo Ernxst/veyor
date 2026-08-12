@@ -6,6 +6,7 @@ import { isSink, type Task } from "./task.ts";
 import type { Transition } from "./transition.ts";
 
 // TODO: prevent duplicate tasks and transitions at the type level
+/** A compiled blueprint: tasks, the transitions between them, and the actors they need implementations for. */
 export interface Machine<
   Context,
   Tasks extends readonly Task<string, Context>[],
@@ -44,6 +45,7 @@ export declare namespace Machine {
 
   export type ContextOf<M extends Any> = M[typeof Meta]["Context"];
 
+  /** The shape `machine(...)` accepts: everything needed to compile and validate a blueprint. */
   export interface Definition<
     Context,
     Tasks extends readonly Task<string, Context>[],
@@ -64,6 +66,7 @@ export declare namespace Machine {
     readonly retries?: number;
   }
 
+  /** A machine bound to its actor implementations — what `assemble` returns; `run` executes one pass. */
   export interface Impl<M extends Any> {
     readonly def: M;
     run(
@@ -125,6 +128,7 @@ export declare namespace Machine {
     | { readonly type: "retry"; readonly task: string; readonly attempt: number }
     | { readonly type: "transition"; readonly from: string; readonly to: string };
 
+  /** Where a run finished: the sink task it landed on, and the final context. */
   export interface Result<Context, Sink extends string = string> {
     readonly task: Sink;
     readonly context: Context;
@@ -237,6 +241,23 @@ function ensureValid(
   ensureConsistentActorNames(id, tasks);
 }
 
+/**
+ * Declares a machine: tasks, the transitions between them, and the context
+ * contract they share. Validates task names, transition endpoints, and actor
+ * name collisions at definition time — throws on a malformed blueprint.
+ * Bind actor implementations with `assemble` before running it.
+ *
+ * @example
+ * ```ts
+ * const Blueprint = machine({
+ *   id: "review",
+ *   initial: "work",
+ *   context: schema(Schema.Struct({ diff: Schema.String })),
+ *   tasks: [task("work", assign(Reviewer)), sink("done")],
+ *   transitions: [transition("work", "done", { on: "approved" })],
+ * });
+ * ```
+ */
 export function machine<
   Context,
   const Tasks extends readonly Task<string, Context>[],

@@ -102,7 +102,7 @@ describe("poll", () => {
     );
 
     await expect(check.run(taskInput())).rejects.toThrow(
-      'Poll actor "check" did not settle within its 30ms ceiling.'
+      'Worker "check" exceeded its 30ms ceiling.'
     );
   });
 

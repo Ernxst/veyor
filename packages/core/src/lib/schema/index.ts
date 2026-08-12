@@ -2,6 +2,7 @@ import type { StandardSchemaV1, StandardJSONSchemaV1 } from "@standard-schema/sp
 import { isTypeboxSchema, typebox } from "./typebox.ts";
 import { isValibotSchema, valibot } from "./valibot.ts";
 
+/** A schema that can both validate (Standard Schema) and describe itself as JSON Schema — what actor/machine contracts require. */
 export type VeyorSchema<I = unknown, O = I> = StandardSchemaV1<I, O> & StandardJSONSchemaV1<I, O>;
 
 function hasJsonSchema(schema: StandardSchemaV1): schema is VeyorSchema {
