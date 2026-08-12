@@ -1,0 +1,5 @@
+  ✓ approved (12.0s)
+The plan for "ship it" is ambiguous. How should the factory proceed?
+  1) narrow scope
+  2) proceed as planned
+> 

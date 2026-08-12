@@ -1,0 +1,7 @@
+▶ software-delivery-factory · assembly llm
+▸ plan · planner
+    · reading repository evidence
+    · usage: 14.2k in / 3.1k out tokens ($0.09)
+  ✓ planned (42.3s)
+  → select
+▸ implement · trivialImplementer

@@ -1,0 +1,6 @@
+  ✓ accepted (4.1s)
+  → done
+■ done in 12m4s
+{
+  "task": "done"
+}

@@ -1,0 +1,79 @@
+# herdr agent-detection manifest for `veyor run`.
+#
+# Install: cp integrations/herdr/veyor.toml ~/.config/herdr/agent-detection/veyor.toml
+# Then run veyor inside herdr with the agent hint, e.g.:
+#   herdr agent start veyor --env HERDR_AGENT=veyor -- veyor run "task" --assembly llm
+#
+# Rules match the CLI's textObserver glyphs (packages/core/src/modules/observer.ts),
+# the run heartbeat (packages/cli/src/commands/run.ts), and the prompt()
+# formats' trailing "> " readline (packages/core/src/actors/prompt.ts).
+
+id = "veyor"
+version = "2026.08.12.1"
+min_engine_version = 2
+aliases = ["veyor-run"]
+
+# A prompt() worker is waiting on the human: the readline "> " is the last
+# non-empty line, with a question/acceptance/review header just above it.
+[[rules]]
+id = "prompt_blocked"
+state = "blocked"
+priority = 900
+region = "bottom_non_empty_lines(8)"
+visible_blocker = true
+line_regex = ['^>\s*$']
+any = [
+  { contains = ["accept or reject?"] },
+  { contains = ["continue or abandon?"] },
+  { line_regex = ['^\s{2}\d+\) '] },        # question() options list
+]
+
+# Bare readline with no recognizable header — still a prompt awaiting input.
+[[rules]]
+id = "bare_prompt_blocked"
+state = "blocked"
+priority = 400
+region = "bottom_non_empty_lines(2)"
+visible_blocker = true
+line_regex = ['^>\s*$']
+
+# The run settled: footer glyph. The process usually exits right after, but
+# the footer is the honest "done" signal while the pane is still alive.
+[[rules]]
+id = "run_settled"
+state = "idle"
+priority = 800
+region = "bottom_non_empty_lines(6)"
+visible_idle = true
+line_regex = ['^■ .+ in \d']
+
+# Heartbeat: a worker has been quiet but the invocation is alive.
+[[rules]]
+id = "heartbeat_working"
+state = "working"
+priority = 700
+region = "bottom_non_empty_lines(4)"
+visible_working = true
+contains = ["still running ("]
+
+# Live event stream: invoke / activity / complete / transition / retry glyphs.
+[[rules]]
+id = "events_working"
+state = "working"
+priority = 600
+region = "bottom_non_empty_lines(6)"
+visible_working = true
+any = [
+  { line_regex = ['^▸ .+ · .+'] },          # invoke: task · actor
+  { line_regex = ['^\s{4}· '] },            # worker activity narration
+  { line_regex = ['^\s{2}[✓→↻✗] '] },       # complete / transition / retry / error
+]
+
+# Run header seen recently with nothing more specific: the machine is starting.
+[[rules]]
+id = "header_working"
+state = "working"
+priority = 200
+region = "whole_recent"
+visible_working = true
+line_regex = ['^▶ .+ · assembly .+']
