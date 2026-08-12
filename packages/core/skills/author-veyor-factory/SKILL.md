@@ -1,6 +1,6 @@
 ---
 name: author-veyor-factory
-description: Author a Veyor factory with @veyorhq/core — the four-file spine (schema, actors, blueprint, assemblies), schema conventions (Schema.Finite, withDecodingDefaultKey, JSON-Schema-capable contexts), the outcome/transition contract, judgment-vs-policy placement, guard purity, bounded loops, and the free-floor pattern. Use when creating, reviewing, or refactoring a Veyor blueprint, actors, or assemblies.
+description: Author a Veyor factory with @veyorhq/core — the four-file spine (schema, actors, blueprint, assemblies), schema conventions (Schema.Finite, withDecodingDefaultKey, JSON-Schema-capable contexts), the outcome/transition contract, judgment-vs-policy placement, guard purity, bounded loops, the free-floor pattern, and carrying discovery forward across fresh-agent invocations (context brief + workspace notes). Use when creating, reviewing, or refactoring a Veyor blueprint, actors, or assemblies.
 metadata:
   library: "@veyorhq/core"
 ---
@@ -136,6 +136,48 @@ routine work never pays for or waits on a model. See
 `examples/software-factory/src/blueprint.ts` for `gateTier`-guarded
 `GateReviewer`/`GateVerifier`/`AutoAcceptance` assignments as a full
 worked example of this pattern alongside its model-backed counterpart.
+
+## Carrying discovery forward
+
+Every actor invocation spawns a fresh agent: whatever the last invocation
+learned by exploring — repository layout, build and test commands,
+conventions — dies with its conversation. Only structured output survives.
+Left alone, a replanning planner re-derives the repository from scratch every
+time. Two memories address this, with different lifetimes; use both.
+
+**A brief in the context.** Give the context a field of durable,
+non-obvious facts (a plain `Schema.Array(Schema.String)` is enough), and
+make the discovering actor's contract round-trip it: its input carries the
+current brief, its output optionally returns a full revision, and the
+station's `update` folds `output.brief ?? context.brief` — absent means
+keep, present means the actor owns the whole revision (so stale facts get
+dropped, not appended around). Feed the brief to actors that _act_ on the
+repository (implementers); withhold it from actors that _evaluate_
+(reviewers, verifiers) — their value is judgment independent of the
+discoverer's worldview, and pre-seeding them undermines exactly that.
+Because the brief lives in context, it travels inside the run record: a
+resumed or replayed run keeps its discovery.
+
+**Notes in the workspace.** The working directory is the one thing that
+persists across invocations _and_ across runs. Instruct discovery-heavy
+workers to consult a notes file (e.g. `.veyor/notes.md`) before exploring
+and to record one-line learnings after — corrections and confirmed
+approaches alike, revising or deleting notes that turned out wrong, and
+keeping the file out of deliverable commits. This is instruction text, not
+schema: it costs nothing and degrades gracefully when a worker ignores it.
+
+What _not_ to do: resume CLI sessions to keep an actor's conversation alive
+across invocations. Session affinity would make an invocation's result
+depend on hidden conversation state, breaking the property record/replay
+relies on — that an invocation is a function of its input. If re-discovery
+still hurts after both memories, enrich the brief's contract before
+reaching for sessions.
+
+See `examples/software-factory/` for the full pattern: `brief` in
+`src/schema.ts` (context field, `PlanRequest`, optional on `Plan`,
+`ImplementationAssignment`), the fold in `src/blueprint.ts`'s `planning()`
+helper, and the `workspaceNotes` instruction block in
+`src/assemblies/llm.ts`.
 
 ## Where to look next
 
