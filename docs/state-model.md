@@ -31,15 +31,25 @@ Every behavior slot receives **one record** — the scene — and destructures
 what it needs. This also fixes a latent inconsistency: `transition`'s `when`
 currently takes bare context while `assign`'s takes a record.
 
-| Slot                | Scene fields                                |
-| ------------------- | ------------------------------------------- |
-| assignment `when`   | `{ input, context, meters, payload, meta }` |
-| assignment `input`  | `{ input, context, meters, payload }`       |
-| assignment `update` | `{ input, context, meters, output }`        |
-| transition `when`   | `{ input, context, meters, output }`        |
+| Slot                | Scene fields                          |
+| ------------------- | ------------------------------------- |
+| assignment `when`   | `{ input, context, meters, payload }` |
+| assignment `input`  | `{ input, context, meters, payload }` |
+| assignment `update` | `{ input, context, meters, output }`  |
+| transition `when`   | `{ input, context, meters, output }`  |
 
 Vocabulary: `output` is what this station just produced; `payload` is what
 routed in. Two words, two directions.
+
+`Task.ExecutionMeta` is deleted: `meta.retryCount` was the prototype meter
+(run-mechanics core tracked because hand-threading it was absurd), and the
+generalization absorbs it — retry count is a fold over the `transition`/
+`retry` events the machine already emits. Core ships it as a **prefab meter
+value** (`retries` from the meters module) that consumers declare like any
+other; there are no implicit built-in meters. Declared-or-absent means a
+guard reading an undeclared meter is a type error, `inspect` shows exactly
+the declared meters, and transition guards can finally read retries (the
+old `meta` was assignment-only, an asymmetry nobody chose).
 
 ## `input` — the run's parameters
 
@@ -131,6 +141,35 @@ not any one factory's domain, so core ships it (`@veyorhq/core/backlog`):
 - `integrate(backlog, id)`, `defer(backlog, id)`, `amend(backlog, planned)`
   (the preserve-integrated replan fold), `split(backlog, id, fragments)`
   with the id/dependency-integrity rules.
+
+The operations are structural — generic over the consumer's item type — so
+core never dictates a schema vendor; `ItemFields` is spread into the
+consumer's own schema:
+
+```ts
+const Item = Schema.Struct({
+  ...Backlog.ItemFields.fields,
+  complexity: Schema.Literals(["complex", "standard", "trivial"]),
+  risk: Schema.Literals(["critical", "high", "medium", "low"]),
+});
+
+// selector policy, whole thing:
+const ready = Backlog.ready(input.backlog);
+if (ready.length > 0) return { outcome: "selected", itemId: ready[0].id };
+return Backlog.unreachable(input.backlog).size > 0
+  ? { outcome: "inconsistent", reason: "pending items depend on deferred work" }
+  : { outcome: "exhausted" };
+
+// station updates become named domain operations:
+update: ({ context, meters }) => ({
+  ...context,
+  backlog: Backlog.integrate(context.backlog, meters.current),
+});
+```
+
+`split` keeps today's integrity rules (last fragment inherits the original
+id so dependents stay valid; fragments chain in order). Statuses stay plain
+literals to filter on — no `isPending` wrapper zoo.
 
 ## End state for a consumer
 
