@@ -14,7 +14,8 @@ conflicts with the plan, report a contradiction. Do not expand scope or certify 
 `;
 
 // Claude workers share dontAsk permission; effort is the only per-role knob.
-// Codex tiers escalate luna -> terra -> sol, by model and effort.
+// Codex tiers escalate by model and effort; the implementer ladder runs
+// spark xhigh -> luna max -> sol xhigh while the factory earns its keep.
 const fable5Xhigh = claude.preset({
   model: "claude-fable-5",
   effort: "xhigh",
@@ -30,7 +31,8 @@ const opus5Xhigh = claude.preset({
   effort: "xhigh",
   permissionMode: "dontAsk",
 });
-const lunaMedium = codex.preset({ model: "gpt-5.6-luna", effort: "medium" });
+const sparkXhigh = codex.preset({ model: "gpt-5.3-codex-spark", effort: "xhigh" });
+const lunaMax = codex.preset({ model: "gpt-5.6-luna", effort: "max" });
 const terraHigh = codex.preset({ model: "gpt-5.6-terra", effort: "high" });
 const solXhigh = codex.preset({ model: "gpt-5.6-sol", effort: "xhigh" });
 const solHigh = codex.preset({ model: "gpt-5.6-sol", effort: "high" });
@@ -59,8 +61,8 @@ invalidates. Do not implement, review, or claim completion.
   policy.AutoAcceptance,
 
   // Execution: harder items and repeated failure escalate to more capable workers.
-  lunaMedium(actors.TrivialImplementer, { instructions: implementerInstructions }),
-  terraHigh(actors.Implementer, { instructions: implementerInstructions }),
+  sparkXhigh(actors.TrivialImplementer, { instructions: implementerInstructions }),
+  lunaMax(actors.Implementer, { instructions: implementerInstructions }),
   solXhigh(actors.SeniorImplementer, { instructions: implementerInstructions }),
 
   // Independent evaluation — the reviewer scales with the stakes. Trivial
