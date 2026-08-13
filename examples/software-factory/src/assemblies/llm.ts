@@ -23,23 +23,25 @@ approaches alike. Revise or delete notes that turned out wrong. Keep the file ou
 deliverable commits.
 `;
 
-// Claude workers share dontAsk permission; effort is the only per-role knob.
+// Claude workers bypass permissions (dontAsk auto-denies whatever would
+// prompt, silently stripping workers of edits and commands); effort is the
+// only per-role knob.
 // Codex tiers escalate by model and effort; the implementer ladder runs
 // spark xhigh -> luna max -> sol xhigh while the factory earns its keep.
 const fable5Xhigh = preset(claude, {
   model: "claude-fable-5",
   effort: "xhigh",
-  permissionMode: "dontAsk",
+  permissionMode: "bypassPermissions",
 });
 const sonnet5High = preset(claude, {
   model: "claude-sonnet-5",
   effort: "high",
-  permissionMode: "dontAsk",
+  permissionMode: "bypassPermissions",
 });
 const opus5Xhigh = preset(claude, {
   model: "claude-opus-5",
   effort: "xhigh",
-  permissionMode: "dontAsk",
+  permissionMode: "bypassPermissions",
 });
 const sparkXhigh = preset(codex, { model: "gpt-5.3-codex-spark", effort: "xhigh" });
 const lunaMax = preset(codex, { model: "gpt-5.6-luna", effort: "max" });
