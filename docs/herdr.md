@@ -45,6 +45,24 @@ herdr agent start veyor --env HERDR_AGENT=veyor -- veyor run "task" --assembly l
 That's the same launch line as plain pane reporting — the floor view is
 automatic, not a separate opt-in.
 
+### Modes: line (default), grid, off
+
+`--floor` picks the composition. The default, **`line`**, splits a single
+companion pane (labeled `line`, log `line.log`) that follows the whole
+run — every station's narration in one readable column, invoke headers
+carrying the station name (`▸ implement · luna`). On a small screen this
+is the difference between one readable pane and a grid of unreadable
+slivers. The pane's herdr agent status tracks the _current_ station: its
+agent name is the station working right now, `blocked` when a `prompt()`
+station waits on you.
+
+**`--floor grid`** is the standing workspace: one pane per station,
+described in the rest of this section — the right call when the screen
+has room and you want to dip into stations independently.
+
+**`--floor off`** builds no panes at all while keeping the run-level
+status reporter.
+
 ### Activation gate
 
 The floor view is stricter than pane-status reporting. It only builds when
@@ -75,12 +93,13 @@ on disk — and appends to the same logs behind a separator line
 runs instead of spawning a fresh grid every time. A resumed run
 (`--resume`) appends its replayed events the same as any other run.
 
-Panes are laid out deterministically, not prettily: the first station
-splits right off your own pane, and each following station splits down
-from the station before it, building a vertical stack. Above 8 non-sink
-tasks the cap kicks in — panes are built for only the first 8 (in
-declaration order), and a single orchestrator stderr line names the count
-and points at `--no-herdr`.
+In grid mode, panes are laid out deterministically, not prettily: the
+first station splits right off your own pane, and each following station
+splits down from the station before it, building a vertical stack. Above
+8 non-sink tasks the cap kicks in — panes are built for only the first 8
+(in declaration order), and a single orchestrator stderr line names the
+count and points at `--no-herdr`. Line mode has no cap — it's one pane
+regardless of station count.
 
 ### Stopping, and what survives
 

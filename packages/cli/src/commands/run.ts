@@ -11,6 +11,7 @@ import {
   resolveResumeTarget,
   runTimestamp,
   socketFloorRunner,
+  type FloorMode,
   type FloorView,
 } from "../floor.ts";
 import { herdrReporter, type HerdrReporter } from "../herdr.ts";
@@ -60,6 +61,12 @@ export function makeRun(resolved: ResolvedConfig) {
       ),
       noHerdr: Flag.boolean("no-herdr").pipe(
         Flag.withDescription("Disable herdr pane reporting and the floor view"),
+        Flag.optional
+      ),
+      floor: Flag.choice("floor", ["line", "grid", "off"]).pipe(
+        Flag.withDescription(
+          "Floor view inside herdr: one companion pane following the run (line, the default), one pane per station (grid), or none (off)"
+        ),
         Flag.optional
       ),
     },
@@ -170,7 +177,14 @@ function prepareObservers(
     const timestamp = runTimestamp();
 
     const herdr = noHerdr ? undefined : herdrReporter();
-    const floor = yield* floorIfActive(machine, cwd, timestamp, !noHerdr && !jsonMode);
+    const mode = floorModeOf(flagValue(input.floor));
+    const floor = yield* floorIfActive({
+      machine,
+      cwd,
+      timestamp,
+      flagsAllow: !noHerdr && !jsonMode,
+      mode,
+    });
     const record = yield* recordIfNeeded(cwd, timestamp, flagValue(input.record), floor);
 
     const observer = observerFor(machine, context, input, record);
@@ -197,15 +211,24 @@ function prepareObservers(
  * `--no-herdr`; it's invisible to callers either way, so it stays active
  * whenever the herdr env is present.
  */
-function floorIfActive(
-  machine: Machine.Any,
-  cwd: string,
-  timestamp: string,
-  flagsAllow: boolean
-): Effect.Effect<FloorView | undefined> {
+/** `--floor`'s value as a mode, defaulting to the single companion pane. */
+function floorModeOf(value: unknown): FloorMode {
+  return value === "grid" || value === "off" ? value : "line";
+}
+
+interface FloorActivation {
+  readonly machine: Machine.Any;
+  readonly cwd: string;
+  readonly timestamp: string;
+  readonly flagsAllow: boolean;
+  readonly mode: FloorMode;
+}
+
+function floorIfActive(input: FloorActivation): Effect.Effect<FloorView | undefined> {
+  const { machine, cwd, timestamp, flagsAllow, mode } = input;
   // @effect-diagnostics-next-line asyncFunction:off -- bridges buildFloor's Promise-based herdr socket calls
   return Effect.promise(async () => {
-    if (!flagsAllow) return undefined;
+    if (!flagsAllow || mode === "off") return undefined;
     const env = process.stderr.isTTY === true ? floorEnv() : undefined;
     if (env === undefined) return undefined;
 
@@ -216,6 +239,7 @@ function floorIfActive(
       tabId: env.tabId,
       runner: socketFloorRunner(env),
       ownPaneId: env.paneId,
+      mode,
       // @effect-diagnostics-next-line globalConsole:off -- the floor view's one-line cap notice, on stderr
       warn: (line) => console.error(line),
     });

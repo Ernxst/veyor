@@ -330,6 +330,7 @@ describe("buildFloor", () => {
       tabId: "wC:t1",
       runner,
       ownPaneId: "wC:p1",
+      mode: "grid",
       warn: () => {},
     });
 
@@ -350,6 +351,7 @@ describe("buildFloor", () => {
       tabId: "wC:t1",
       runner,
       ownPaneId: "wC:p1",
+      mode: "grid",
       warn: () => {},
     });
 
@@ -369,6 +371,7 @@ describe("buildFloor", () => {
       tabId: "wC:t1",
       runner,
       ownPaneId: "wC:p1",
+      mode: "grid",
       warn: () => {},
     });
 
@@ -386,6 +389,7 @@ describe("buildFloor", () => {
       tabId: "wC:t1",
       runner,
       ownPaneId: "wC:p1",
+      mode: "grid",
       warn: () => {},
     });
 
@@ -412,6 +416,7 @@ describe("buildFloor", () => {
       tabId: "wC:t1",
       runner,
       ownPaneId: "wC:p1",
+      mode: "grid",
       warn: () => {},
     });
 
@@ -443,6 +448,7 @@ describe("buildFloor", () => {
       tabId: "wC:t1",
       runner,
       ownPaneId: "wC:p1",
+      mode: "grid",
       warn: () => {},
     });
 
@@ -461,11 +467,85 @@ describe("buildFloor", () => {
       tabId: "wC:t1",
       runner,
       ownPaneId: "wC:p1",
+      mode: "grid",
       warn: (line) => warnings.push(line),
     });
 
     expect(floor).toBeDefined();
     expect(warnings).toHaveLength(1);
     expect(runner.calls.filter((c) => c.startsWith("split("))).toHaveLength(8);
+  });
+
+  it("line mode: splits a single companion pane every station narrates into, headers carrying the station", async () => {
+    const runner = fakeRunner();
+    const cwd = tempCwd();
+    const floor = await buildFloor({
+      machine: fakeMachine(["plan", "build"]),
+      cwd,
+      timestamp: "2026-08-13T00:00:00.000Z",
+      tabId: "wC:t1",
+      runner,
+      ownPaneId: "wC:p1",
+      mode: "line",
+      warn: () => {},
+    });
+
+    expect(floor).toBeDefined();
+    expect(runner.calls.filter((c) => c.startsWith("split("))).toStrictEqual([
+      "split(wC:p1,right)",
+    ]);
+    expect(runner.calls).toContain("rename(pane-1,line)");
+
+    floor?.observe(invokeEvent({ task: "plan", actor: "planner" }));
+    floor?.observe(invokeEvent({ task: "build", actor: "builder" }));
+
+    const lineLog = readFileSync(join(cwd, ".veyor", "floor", "wC-t1", "line.log"), "utf8");
+
+    expect(lineLog).toContain("▸ plan · planner");
+    expect(lineLog).toContain("▸ build · builder");
+  });
+
+  it("line mode: reports the current station as the pane's agent, deduped, and settles once", async () => {
+    const runner = fakeRunner();
+    const cwd = tempCwd();
+    const floor = await buildFloor({
+      machine: fakeMachine(["plan", "build"]),
+      cwd,
+      timestamp: "2026-08-13T00:00:00.000Z",
+      tabId: "wC:t1",
+      runner,
+      ownPaneId: "wC:p1",
+      mode: "line",
+      warn: () => {},
+    });
+
+    floor?.observe(invokeEvent({ task: "plan", actor: "planner" }));
+    floor?.observe(activityEvent);
+    floor?.observe(invokeEvent({ task: "build", actor: "builder" }));
+    floor?.settle();
+
+    expect(runner.calls.filter((c) => c.startsWith("report("))).toStrictEqual([
+      "report(pane-1,plan,working,1)",
+      "report(pane-1,build,working,2)",
+      "report(pane-1,line,idle,3)",
+    ]);
+  });
+
+  it("line mode: reuses an existing pane labeled line instead of splitting", async () => {
+    const runner = fakeRunner({}, [{ paneId: "existing-line", label: "line" }]);
+    const cwd = tempCwd();
+    const floor = await buildFloor({
+      machine: fakeMachine(["plan"]),
+      cwd,
+      timestamp: "2026-08-13T00:00:00.000Z",
+      tabId: "wC:t1",
+      runner,
+      ownPaneId: "wC:p1",
+      mode: "line",
+      warn: () => {},
+    });
+
+    expect(floor).toBeDefined();
+    expect(runner.calls.some((c) => c.startsWith("split("))).toBe(false);
   });
 });

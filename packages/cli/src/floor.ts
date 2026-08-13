@@ -235,6 +235,19 @@ export interface FloorView {
   readonly settle: () => void;
 }
 
+/**
+ * How the floor composes itself inside the tab. `"line"` — the default —
+ * splits a single companion pane that follows the whole run, every station's
+ * narration in one readable column (the right call on small screens, where a
+ * grid's panes are too short to read). `"grid"` splits one pane per station,
+ * a standing workspace for screens with room. `"off"` disables the floor
+ * entirely while keeping the run-level state reporter.
+ */
+export type FloorMode = "line" | "grid" | "off";
+
+/** The label (and log name) of the single companion pane in `"line"` mode. */
+const LINE_PANE = "line";
+
 export interface FloorOptions {
   readonly machine: Machine.Any;
   readonly cwd: string;
@@ -243,16 +256,20 @@ export interface FloorOptions {
   readonly tabId: string;
   readonly runner: FloorRunner;
   readonly ownPaneId: string;
+  /** `"line"` or `"grid"` — `"off"` never reaches `buildFloor`; the caller gates it. */
+  readonly mode: Exclude<FloorMode, "off">;
   readonly warn: (line: string) => void;
 }
 
 /**
- * Builds the floor view for the current tab. For each station: reuses an
- * existing pane in `tabId` whose label matches the task name, or splits a
- * fresh one off `ownPaneId` (the first split right, every following one
- * down from the station before it — a plain deterministic stack, not a
- * pretty layout) and starts it tailing its logfile. Either way, appends a
- * separator line to the log marking where this run's narration begins.
+ * Builds the floor view for the current tab. In `"grid"` mode, each station
+ * gets its own pane: reused when a pane in `tabId` already carries the task
+ * name as its label, or freshly split off `ownPaneId` (the first split
+ * right, every following one down from the station before it — a plain
+ * deterministic stack, not a pretty layout) and started tailing its logfile.
+ * In `"line"` mode a single companion pane (labeled `"line"`) is resolved
+ * the same way and every station narrates into it. Either way, appends a
+ * separator line to each log marking where this run's narration begins.
  * Resolves `undefined` on any setup failure — a bad split, an unreachable
  * socket — per this module's silent-disable policy; already-created panes
  * are left in place rather than unwound, since they're harmless and herdr
@@ -267,23 +284,56 @@ export async function buildFloor(options: FloorOptions): Promise<FloorView | und
 }
 
 async function buildFloorUnsafe(options: FloorOptions): Promise<FloorView | undefined> {
-  const { machine, cwd, timestamp, tabId, runner, ownPaneId, warn } = options;
-  const stations = cappedStations(stationsOf(machine), warn);
+  const { machine, cwd, tabId, runner, mode } = options;
+  const stations = stationsOf(machine);
   if (stations.length === 0) return undefined;
 
   const logDir = floorTabDir(cwd, tabId);
   mkdirSync(logDir, { recursive: true });
   const existingByLabel = await labelIndex(runner, tabId);
 
+  return mode === "line"
+    ? lineFloor(options, stations, logDir, existingByLabel)
+    : gridFloor(options, stations, logDir, existingByLabel);
+}
+
+/** The single companion pane every station narrates into. */
+async function lineFloor(
+  options: FloorOptions,
+  stations: readonly string[],
+  logDir: string,
+  existingByLabel: ReadonlyMap<string, string>
+): Promise<FloorView | undefined> {
+  const pane = await resolveStationPane({
+    runner: options.runner,
+    task: LINE_PANE,
+    logDir,
+    timestamp: options.timestamp,
+    targetPaneId: options.ownPaneId,
+    direction: "right",
+    existingPaneId: existingByLabel.get(LINE_PANE),
+  });
+  if (pane === undefined) return undefined;
+  return floorViewOf(new Map(stations.map((task) => [task, pane])), options.runner, true);
+}
+
+/** One pane per station, capped, stacked deterministically off the caller's pane. */
+async function gridFloor(
+  options: FloorOptions,
+  allStations: readonly string[],
+  logDir: string,
+  existingByLabel: ReadonlyMap<string, string>
+): Promise<FloorView | undefined> {
+  const stations = cappedStations(allStations, options.warn);
   const panes = new Map<string, StationPane>();
-  let previousPaneId = ownPaneId;
+  let previousPaneId = options.ownPaneId;
 
   for (const [index, task] of stations.entries()) {
     const pane = await resolveStationPane({
-      runner,
+      runner: options.runner,
       task,
       logDir,
-      timestamp,
+      timestamp: options.timestamp,
       targetPaneId: previousPaneId,
       direction: directionOf(index),
       existingPaneId: existingByLabel.get(task),
@@ -294,7 +344,7 @@ async function buildFloorUnsafe(options: FloorOptions): Promise<FloorView | unde
     previousPaneId = pane.paneId;
   }
 
-  return floorViewOf(panes, runner);
+  return floorViewOf(panes, options.runner, false);
 }
 
 /** The first station splits right off the caller's own pane; every following one splits down from the last. */
@@ -302,15 +352,20 @@ function directionOf(stationIndex: number): "right" | "down" {
   return stationIndex === 0 ? "right" : "down";
 }
 
-function floorViewOf(panes: ReadonlyMap<string, StationPane>, runner: FloorRunner): FloorView {
+function floorViewOf(
+  panes: ReadonlyMap<string, StationPane>,
+  runner: FloorRunner,
+  withStation: boolean
+): FloorView {
   return {
-    observe: (event) => observeEvent(event, panes, runner),
+    observe: (event) => observeEvent(event, panes, runner, withStation),
     settle: () => settleAll(panes, runner),
   };
 }
 
 function settleAll(panes: ReadonlyMap<string, StationPane>, runner: FloorRunner): void {
-  for (const pane of panes.values()) report(pane, runner, "idle");
+  // In line mode every station maps to the one companion pane — settle each pane once.
+  for (const pane of new Set(panes.values())) report(pane, runner, pane.label, "idle");
 }
 
 /** The pane id of every existing pane in `tabId`, keyed by label — the reuse-by-label index. */
@@ -352,7 +407,7 @@ async function resolveStationPane(
   if (paneId === undefined) return undefined;
 
   appendFileSync(logPath, `\n${runSeparator(timestamp)}\n`);
-  return { paneId, task, logPath, lastState: undefined, seq: 0 };
+  return { paneId, label: task, logPath, lastKey: undefined, seq: 0 };
 }
 
 interface CreateStationPaneInput {
@@ -376,9 +431,10 @@ async function createStationPane(input: CreateStationPaneInput): Promise<string 
 
 interface StationPane {
   readonly paneId: string;
-  readonly task: string;
+  readonly label: string;
   readonly logPath: string;
-  lastState: FloorPaneState | undefined;
+  /** The last `agent:state` pair reported, for dedupe — the agent varies per event in line mode. */
+  lastKey: string | undefined;
   seq: number;
 }
 
@@ -409,25 +465,33 @@ function taskOf(event: Machine.RunEvent): string | undefined {
 function observeEvent(
   event: Machine.RunEvent,
   panes: ReadonlyMap<string, StationPane>,
-  runner: FloorRunner
+  runner: FloorRunner,
+  withStation: boolean
 ): void {
   const task = taskOf(event);
   if (task === undefined) return;
   const pane = panes.get(task);
   if (pane === undefined) return;
 
-  const lines = renderLine(event);
+  const lines = renderLine(event, withStation);
   if (lines.length > 0) appendFileSync(pane.logPath, `${lines.join("\n")}\n`);
 
   const state = stateFor(event);
-  if (state !== undefined) report(pane, runner, state);
+  if (state !== undefined) report(pane, runner, task, state);
 }
 
-function report(pane: StationPane, runner: FloorRunner, state: FloorPaneState): void {
-  if (state === pane.lastState) return;
-  pane.lastState = state;
+/** Reports `agent`/`state` on a pane's herdr status, deduped against the last pair sent. */
+function report(
+  pane: StationPane,
+  runner: FloorRunner,
+  agent: string,
+  state: FloorPaneState
+): void {
+  const key = `${agent}:${state}`;
+  if (key === pane.lastKey) return;
+  pane.lastKey = key;
   pane.seq += 1;
-  void runner.reportAgent(pane.paneId, pane.task, state, pane.seq);
+  void runner.reportAgent(pane.paneId, agent, state, pane.seq);
 }
 
 const OUTPUT_LINE_CAP = 40;
@@ -468,9 +532,7 @@ const RENDER_LINE: {
     event: Extract<Machine.RunEvent, { type: T }>
   ) => readonly string[];
 } = {
-  invoke: (event) => [
-    `\n${bold(`▸ ${event.actor}`)}${event.replayed === true ? dim(" (replayed)") : ""}`,
-  ],
+  invoke: () => [],
   activity: (event) => [`  ${event.detail}`],
   retry: (event) => [`  ${yellow(`↻ retry #${event.attempt}`)}`],
   complete: (event) => completeLines(event),
@@ -478,8 +540,17 @@ const RENDER_LINE: {
   transition: () => [],
 };
 
-/** One station log's worth of lines for a single run event; exported so the renderer's pure logic is directly testable. */
-export function renderLine(event: Machine.RunEvent): readonly string[] {
+/**
+ * One station log's worth of lines for a single run event; exported so the
+ * renderer's pure logic is directly testable. `withStation` prefixes invoke
+ * headers with the station name — the line pane hosts every station, so its
+ * headers carry the identity a dedicated pane gets from its label.
+ */
+export function renderLine(event: Machine.RunEvent, withStation = false): readonly string[] {
+  if (event.type === "invoke") {
+    const identity = withStation ? `▸ ${event.task} · ${event.actor}` : `▸ ${event.actor}`;
+    return [`\n${bold(identity)}${event.replayed === true ? dim(" (replayed)") : ""}`];
+  }
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- discriminated dispatch, mirrors core's observer.ts
   return (RENDER_LINE[event.type] as (event: Machine.RunEvent) => readonly string[])(event);
 }
