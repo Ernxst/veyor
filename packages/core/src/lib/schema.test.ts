@@ -5,7 +5,7 @@ import * as Schema from "effect/Schema";
 import * as v from "valibot";
 import { describe, expect, it } from "vitest";
 import { schema as effectSchema } from "./schema/effect.ts";
-import { getJsonSchema } from "./schema/index.ts";
+import { envelopeJsonSchema, getJsonSchema } from "./schema/index.ts";
 import { typebox } from "./schema/typebox.ts";
 import { valibot } from "./schema/valibot.ts";
 import { validate } from "./schema/validate.ts";
@@ -97,5 +97,68 @@ describe("schema adapters", () => {
     expect(() => getJsonSchema(unsupported)).toThrow(
       "This schema does not support JSON Schema generation."
     );
+  });
+});
+
+describe("envelopeJsonSchema", () => {
+  it("passes a plain object root through untouched, with identity unwrap", () => {
+    const root = { type: "object", properties: { name: { type: "string" } } };
+
+    const enveloped = envelopeJsonSchema(root);
+
+    expect(enveloped.schema).toBe(root);
+    expect(enveloped.unwrap({ name: "Veyor" })).toStrictEqual({ name: "Veyor" });
+  });
+
+  it("envelopes a union root under a required result property and unwraps it", () => {
+    const contract = effectSchema(
+      Schema.Union([
+        Schema.Struct({ outcome: Schema.Literal("approved") }),
+        Schema.Struct({ outcome: Schema.Literal("rejected"), reason: Schema.String }),
+      ])
+    );
+
+    const enveloped = envelopeJsonSchema(
+      contract["~standard"].jsonSchema.output({ target: "draft-07" })
+    );
+
+    expect(enveloped.schema).toMatchObject({
+      type: "object",
+      required: ["result"],
+      additionalProperties: false,
+    });
+    expect(JSON.stringify(enveloped.schema)).toContain('"anyOf"');
+    expect(enveloped.unwrap({ result: { outcome: "approved" } })).toStrictEqual({
+      outcome: "approved",
+    });
+  });
+
+  it("keeps root definitions at the document root so $ref pointers stay valid", () => {
+    const enveloped = envelopeJsonSchema({
+      $schema: "http://json-schema.org/draft-07/schema#",
+      definitions: { Item: { type: "object" } },
+      anyOf: [{ $ref: "#/definitions/Item" }],
+    });
+
+    expect(enveloped.schema).toMatchObject({
+      $schema: "http://json-schema.org/draft-07/schema#",
+      definitions: { Item: { type: "object" } },
+      type: "object",
+      properties: { result: { anyOf: [{ $ref: "#/definitions/Item" }] } },
+      required: ["result"],
+    });
+    expect(enveloped.schema).not.toHaveProperty(["properties", "result", "definitions"]);
+  });
+
+  it("envelopes non-object roots (primitives, missing type)", () => {
+    const enveloped = envelopeJsonSchema({ type: "string" });
+
+    expect(enveloped.schema).toMatchObject({
+      type: "object",
+      properties: { result: { type: "string" } },
+      required: ["result"],
+    });
+    expect(enveloped.unwrap({ result: "done" })).toBe("done");
+    expect(enveloped.unwrap("not-enveloped")).toBe("not-enveloped");
   });
 });

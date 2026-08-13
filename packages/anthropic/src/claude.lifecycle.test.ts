@@ -14,20 +14,10 @@ import type { ClaudeOptions } from "./claude.ts";
 import { claude } from "./claude.ts";
 
 /**
- * Mirrors `claude.ts`'s private `InternalClaudeOptions` shape locally so
- * this test can reach the `__services` seam without a cast — `claude.ts`
- * doesn't export that type, since it's deliberately absent from the
- * documented `ClaudeOptions` contract.
- */
-interface ClaudeOptionsWithServices extends ClaudeOptions {
-  readonly __services?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
-}
-
-/**
  * Drives `claude()` entirely through a scripted `ChildProcessSpawner`, with
  * no real `claude` CLI installed — proving the shared `runProcess` test seam
  * (`process.ts`'s `services` layer) works across a package boundary. Reached
- * via the internal, undocumented `__services` option (see `claude.ts`).
+ * via the `services` option, `ClaudeOptions`'s documented test seam.
  */
 function fakeSpawner(stdoutLines: readonly string[]): {
   readonly layer: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
@@ -99,7 +89,7 @@ describe("claude (scripted spawner lifecycle)", () => {
     ]);
 
     const reports: string[] = [];
-    const options: ClaudeOptionsWithServices = { model: "claude-test", __services: session.layer };
+    const options: ClaudeOptions = { model: "claude-test", services: session.layer };
     const ReviewerImpl = claude(Reviewer, options);
 
     const result = await ReviewerImpl.run(taskInput((detail) => reports.push(detail)));
@@ -110,5 +100,40 @@ describe("claude (scripted spawner lifecycle)", () => {
     expect(reports).toContainEqual("usage: 1.2k in / 340 out tokens ($0.0123)");
     expect(session.commands).toHaveLength(1);
     expect(session.commands[0]?.command).toBe("claude");
+  });
+
+  it("envelopes a union output schema and unwraps the result before validation", async () => {
+    const UnionOutput = schema(
+      Schema.Union([
+        Schema.Struct({ outcome: Schema.Literal("approved") }),
+        Schema.Struct({ outcome: Schema.Literal("rejected"), reason: Schema.String }),
+      ])
+    );
+    const Judge = actor("judge", { input: schema(Schema.Struct({})), output: UnionOutput });
+
+    const session = fakeSpawner([
+      JSON.stringify({
+        type: "result",
+        is_error: false,
+        structured_output: { result: { outcome: "approved" } },
+      }),
+    ]);
+
+    const options: ClaudeOptions = { model: "claude-test", services: session.layer };
+    const JudgeImpl = claude(Judge, options);
+
+    const result = await JudgeImpl.run(taskInput(() => {}));
+
+    expect(result).toStrictEqual({ outcome: "approved" });
+
+    const schemaArg =
+      session.commands[0]?.args[session.commands[0].args.indexOf("--json-schema") + 1];
+
+    expect(schemaArg).toBeDefined();
+    // The Messages API requires custom-tool schemas to have a plain object root.
+    expect(JSON.parse(schemaArg ?? "{}")).toMatchObject({
+      type: "object",
+      required: ["result"],
+    });
   });
 });

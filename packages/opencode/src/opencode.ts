@@ -6,6 +6,7 @@ import { getJsonSchema } from "@veyorhq/core/schema";
 import { JsonParse, JsonStringify } from "@veyorhq/core/schema/effect";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import type * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/unstable/process";
 
@@ -19,6 +20,13 @@ export interface OpencodeOptions extends WorkerOptions {
   readonly cwd?: string;
   /** A named opencode agent configuration to run under. */
   readonly agent?: string;
+  /**
+   * @internal A test seam: a layer providing the `ChildProcessSpawner` the
+   * worker spawns through, letting tests drive it with a scripted spawner and
+   * no real CLI installed. Omit outside tests — the real spawner is the
+   * default.
+   */
+  readonly services?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
 }
 
 /**
@@ -70,17 +78,17 @@ export const opencode: Worker<OpencodeOptions> = (<A extends Actor.Any>(
         })
       );
 
-      return prepared.then((argv) =>
+      return prepared.then((args) =>
         runProcess({
           actor: actor.name,
-          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `buildOpencodeArgs` always returns `["run", ...]`, never empty.
-          argv: argv as [string, ...string[]],
+          argv: ["opencode", ...args] as [string, ...string[]],
           cwd: options.cwd,
           // opencode merges piped stdin into the prompt and waits for EOF, so
           // an open stdin pipe would hang the run — close it explicitly.
           stdin: "ignore",
           timeoutMs: options.timeoutMs,
           signal: task.signal,
+          services: options.services,
           use: (process) =>
             Effect.gen(function* () {
               const clock = yield* Clock.Clock;

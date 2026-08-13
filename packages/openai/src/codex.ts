@@ -3,10 +3,11 @@ import type { Actor } from "@veyorhq/core";
 import type { Worker, WorkerOptions, WorkerTimeoutError } from "@veyorhq/core/actors";
 import { WorkerExecutionError, WorkerOutputError } from "@veyorhq/core/actors";
 import { runProcess } from "@veyorhq/core/actors/process";
-import { getJsonSchema } from "@veyorhq/core/schema";
+import { envelopeJsonSchema, getJsonSchema } from "@veyorhq/core/schema";
 import { JsonParse, JsonStringify } from "@veyorhq/core/schema/effect";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import type * as Layer from "effect/Layer";
 import type * as PlatformError from "effect/PlatformError";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/unstable/process";
@@ -25,6 +26,13 @@ export interface CodexOptions extends WorkerOptions {
   readonly cwd?: string;
   /** Passed as `--sandbox`; defaults to `"workspace-write"`. */
   readonly sandbox?: "read-only" | "workspace-write" | "danger-full-access";
+  /**
+   * @internal A test seam: a layer providing the `ChildProcessSpawner` the
+   * worker spawns through, letting tests drive it with a scripted spawner and
+   * no real CLI installed. Omit outside tests — the real spawner is the
+   * default.
+   */
+  readonly services?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
 }
 
 /** A single change reported inside a `file_change` item. */
@@ -265,8 +273,12 @@ export const codex: Worker<CodexOptions> = (<A extends Actor.Any>(
         yield* Effect.logDebug(
           `[codex][${options.model}] Writing output JSON schema to ${schemaFile}`
         );
-        const jsonSchema = json["~standard"].jsonSchema.output({ target: "draft-07" });
-        const schemaStr = yield* JsonStringify(jsonSchema);
+        // OpenAI strict structured outputs require a plain object root, so union
+        // outputs travel enveloped and are unwrapped before validation.
+        const enveloped = envelopeJsonSchema(
+          json["~standard"].jsonSchema.output({ target: "draft-07" })
+        );
+        const schemaStr = yield* JsonStringify(enveloped.schema);
         yield* fs.writeFileString(schemaFile, schemaStr);
 
         const input = yield* JsonStringify(task);
@@ -290,6 +302,7 @@ export const codex: Worker<CodexOptions> = (<A extends Actor.Any>(
               cwd: options.cwd,
               timeoutMs: options.timeoutMs,
               signal: task.signal,
+              services: options.services,
               use: (process) =>
                 Effect.gen(function* () {
                   const handleLine = (line: string): Effect.Effect<void> =>
@@ -330,7 +343,7 @@ export const codex: Worker<CodexOptions> = (<A extends Actor.Any>(
           ),
           Effect.flatMap((raw) =>
             Effect.tryPromise({
-              try: () => Promise.resolve(output["~standard"].validate(raw)),
+              try: () => Promise.resolve(output["~standard"].validate(enveloped.unwrap(raw))),
               catch: (cause) => WorkerOutputError({ actor: actor.name, phase: "parse", cause }),
             })
           )

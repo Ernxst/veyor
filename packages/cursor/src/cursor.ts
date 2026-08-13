@@ -6,6 +6,7 @@ import { getJsonSchema } from "@veyorhq/core/schema";
 import { JsonParse, JsonStringify } from "@veyorhq/core/schema/effect";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import type * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/unstable/process";
 
@@ -17,6 +18,13 @@ export interface CursorOptions extends WorkerOptions {
   readonly instructions?: string;
   /** Passed as both the child process's spawn `cwd` and `--workspace` (defense in depth; see the `cursor-adapter-gotchas` skill). */
   readonly cwd?: string;
+  /**
+   * @internal A test seam: a layer providing the `ChildProcessSpawner` the
+   * worker spawns through, letting tests drive it with a scripted spawner and
+   * no real CLI installed. Omit outside tests — the real spawner is the
+   * default.
+   */
+  readonly services?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
 }
 
 /**
@@ -73,11 +81,10 @@ export const cursor: Worker<CursorOptions> = (<A extends Actor.Any>(
         })
       );
 
-      return prepared.then((argv) =>
+      return prepared.then((args) =>
         runProcess({
           actor: actor.name,
-          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `buildCursorArgs` always returns `["-p", ...]`, never empty.
-          argv: argv as [string, ...string[]],
+          argv: ["cursor-agent", ...args] as [string, ...string[]],
           cwd: options.cwd,
           // The prompt is passed as a CLI argument, not via stdin — close
           // stdin explicitly so cursor-agent never blocks waiting for piped
@@ -86,6 +93,7 @@ export const cursor: Worker<CursorOptions> = (<A extends Actor.Any>(
           stdin: "ignore",
           timeoutMs: options.timeoutMs,
           signal: task.signal,
+          services: options.services,
           use: (process) =>
             Effect.gen(function* () {
               const clock = yield* Clock.Clock;

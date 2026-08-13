@@ -2,7 +2,7 @@ import type { Actor } from "@veyorhq/core";
 import type { Worker, WorkerOptions } from "@veyorhq/core/actors";
 import { WorkerExecutionError, WorkerOutputError } from "@veyorhq/core/actors";
 import { runProcess } from "@veyorhq/core/actors/process";
-import { getJsonSchema } from "@veyorhq/core/schema";
+import { envelopeJsonSchema, getJsonSchema } from "@veyorhq/core/schema";
 import { JsonParse, JsonStringify } from "@veyorhq/core/schema/effect";
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
@@ -34,6 +34,13 @@ export interface ClaudeOptions extends WorkerOptions {
   readonly disallowedTools?: readonly string[];
   /** Passed as `--max-budget-usd`. */
   readonly maxBudgetUsd?: number;
+  /**
+   * @internal A test seam: a layer providing the `ChildProcessSpawner` the
+   * worker spawns through, letting tests drive it with a scripted spawner and
+   * no real CLI installed. Omit outside tests — the real spawner is the
+   * default.
+   */
+  readonly services?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
 }
 
 /** The slice of Claude Code's `--output-format stream-json` result envelope this adapter reads. */
@@ -325,19 +332,6 @@ function reportUsage(
  * const ReviewerImpl = reviewWorker(Reviewer, { instructions: "..." });
  * ```
  */
-/**
- * A test-only seam, deliberately absent from the documented {@link
- * ClaudeOptions} contract: a layer providing `ChildProcessSpawner` (and
- * anything else `runProcess`'s `use` callback needs) to drive `claude()`
- * entirely through a scripted spawner, with no real CLI installed. Reached
- * via an undocumented `__services` property rather than a new exported
- * symbol, since every named export of this module is part of the package's
- * published `"./claude"` subpath.
- */
-interface InternalClaudeOptions extends ClaudeOptions {
-  readonly __services?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
-}
-
 export const claude: Worker<ClaudeOptions> = (<A extends Actor.Any>(
   actor: A,
   options: ClaudeOptions
@@ -350,26 +344,30 @@ export const claude: Worker<ClaudeOptions> = (<A extends Actor.Any>(
     run(task) {
       const prepared = Effect.runPromise(
         Effect.gen(function* () {
-          const jsonSchema = json["~standard"].jsonSchema.output({ target: "draft-07" });
-          const schema = yield* JsonStringify(jsonSchema);
+          // The Messages API requires custom-tool input schemas to have a plain object
+          // root, so union outputs travel enveloped and are unwrapped before validation.
+          const enveloped = envelopeJsonSchema(
+            json["~standard"].jsonSchema.output({ target: "draft-07" })
+          );
+          const schema = yield* JsonStringify(enveloped.schema);
           const input = yield* JsonStringify(task);
           const prompt = ["Complete the following assignment.", input].join("\n\n");
 
           const args = buildClaudeArgs(options, schema);
           yield* Effect.logDebug(`[claude][${options.model}] args: ${args.join(" ")}`);
           args.push(prompt);
-          return args;
+          return { args, unwrap: enveloped.unwrap };
         })
       );
 
-      return prepared.then((args) =>
+      return prepared.then(({ args, unwrap }) =>
         runProcess({
           actor: actor.name,
           argv: ["claude", ...args] as [string, ...string[]],
           cwd: options.cwd,
           timeoutMs: options.timeoutMs,
           signal: task.signal,
-          services: (options as InternalClaudeOptions).__services,
+          services: options.services,
           use: (process) =>
             Effect.gen(function* () {
               const [resultEvent, stderr, exitCode] = yield* Effect.all(
@@ -400,7 +398,7 @@ export const claude: Worker<ClaudeOptions> = (<A extends Actor.Any>(
               }
 
               const raw = yield* extractRawOutput(envelope, actor.name);
-              return yield* validateActorOutput(output, raw, actor.name);
+              return yield* validateActorOutput(output, unwrap(raw), actor.name);
             }),
         })
       );

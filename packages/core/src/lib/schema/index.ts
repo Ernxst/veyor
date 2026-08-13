@@ -29,3 +29,84 @@ export function getJsonSchema<I, O>(schema: StandardSchemaV1<I, O>): VeyorSchema
       "Use a natively capable schema (valibot, typebox) or a @veyorhq/core schema adapter."
   );
 }
+
+/**
+ * A JSON schema made safe for structured-output APIs, paired with the
+ * function that recovers the original value from an API response shaped by
+ * it. Produced by {@link envelopeJsonSchema}.
+ */
+export interface EnvelopedJsonSchema {
+  /**
+   * The API-safe schema: the original when its root was already a plain
+   * `type: "object"` schema, otherwise the original nested under a required
+   * `result` property (with any root `$schema`/`definitions`/`$defs` kept at
+   * the document root so `$ref` pointers stay valid).
+   */
+  readonly schema: Record<string, unknown>;
+  /**
+   * Recovers the actor's output from a value produced against `schema` —
+   * unwraps `result` when the schema was enveloped, identity otherwise.
+   */
+  readonly unwrap: (value: unknown) => unknown;
+}
+
+const ENVELOPE_KEY = "result";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isPlainObjectRoot(jsonSchema: unknown): jsonSchema is Record<string, unknown> {
+  return (
+    isRecord(jsonSchema) &&
+    jsonSchema.type === "object" &&
+    !("anyOf" in jsonSchema) &&
+    !("oneOf" in jsonSchema) &&
+    !("allOf" in jsonSchema)
+  );
+}
+
+function envelopedSchema(root: Record<string, unknown>): Record<string, unknown> {
+  const { $schema, definitions, $defs, ...rest } = root;
+  const hoisted: Record<string, unknown> = {};
+  if ($schema !== undefined) hoisted["$schema"] = $schema;
+  if (definitions !== undefined) hoisted["definitions"] = definitions;
+  if ($defs !== undefined) hoisted["$defs"] = $defs;
+  return {
+    ...hoisted,
+    type: "object",
+    properties: { [ENVELOPE_KEY]: rest },
+    required: [ENVELOPE_KEY],
+    additionalProperties: false,
+  };
+}
+
+function unwrapEnvelope(value: unknown): unknown {
+  if (isRecord(value) && ENVELOPE_KEY in value) return value[ENVELOPE_KEY];
+  return value;
+}
+
+/**
+ * Envelopes a JSON schema for structured-output APIs that require a plain
+ * `type: "object"` root (Anthropic custom tools, OpenAI strict structured
+ * outputs — both reject union roots). A schema whose root is already a plain
+ * object passes through untouched; any other root — a union, a primitive, an
+ * array — is nested under a required `result` property, and `unwrap` peels
+ * the API's `{ result: ... }` back to the original shape before contract
+ * validation.
+ *
+ * @example An outcome union survives a structured-output API
+ * ```ts
+ * const enveloped = envelopeJsonSchema({ anyOf: [approved, rejected] });
+ * // enveloped.schema — { type: "object", properties: { result: { anyOf: [...] } }, required: ["result"] }
+ * // enveloped.unwrap({ result: { outcome: "approved" } }) — { outcome: "approved" }
+ * ```
+ */
+export function envelopeJsonSchema(jsonSchema: unknown): EnvelopedJsonSchema {
+  if (isPlainObjectRoot(jsonSchema)) {
+    return Object.freeze({ schema: jsonSchema, unwrap: (value: unknown): unknown => value });
+  }
+
+  const root = isRecord(jsonSchema) ? jsonSchema : {};
+  return Object.freeze({ schema: envelopedSchema(root), unwrap: unwrapEnvelope });
+}
