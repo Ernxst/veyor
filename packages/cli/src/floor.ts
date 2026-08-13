@@ -351,7 +351,7 @@ async function resolveStationPane(
     existingPaneId ?? (await createStationPane({ runner, targetPaneId, direction, task, logPath }));
   if (paneId === undefined) return undefined;
 
-  appendFileSync(logPath, `\n── run ${timestamp} ──\n`);
+  appendFileSync(logPath, `\n${runSeparator(timestamp)}\n`);
   return { paneId, task, logPath, lastState: undefined, seq: 0 };
 }
 
@@ -433,21 +433,48 @@ function report(pane: StationPane, runner: FloorRunner, state: FloorPaneState): 
 const OUTPUT_LINE_CAP = 40;
 
 /**
+ * The floor logs are written for exactly one consumer — a `tail -F` running
+ * inside a herdr pane, which is a real terminal — so lines carry ANSI
+ * styling for depth: bold actor headers, green/red outcomes, dim
+ * chrome (durations, separators, truncation markers), cyan field labels.
+ */
+const CSI = "\u001b[";
+
+function paint(code: string, text: string): string {
+  return `${CSI}${code}m${text}${CSI}0m`;
+}
+
+const dim = (text: string): string => paint("2", text);
+const bold = (text: string): string => paint("1", text);
+const green = (text: string): string => paint("32", text);
+const red = (text: string): string => paint("31", text);
+const yellow = (text: string): string => paint("33", text);
+const cyan = (text: string): string => paint("36", text);
+
+/** The separator line stamped into a station log at the start of each run. */
+function runSeparator(timestamp: string): string {
+  return dim(`── run ${timestamp} ──`);
+}
+
+/**
  * Ambitious per-station narration for a dedicated pane: no task·actor
  * prefixes (the pane's label already carries identity), a blank line
  * separating invocations, and a `complete` footer with the station's
- * pretty-printed structured output — the pane's product.
+ * structured output rendered as readable fields — the pane's product —
+ * rather than raw JSON.
  */
 const RENDER_LINE: {
   readonly [T in Machine.RunEvent["type"]]: (
     event: Extract<Machine.RunEvent, { type: T }>
   ) => readonly string[];
 } = {
-  invoke: (event) => [`\n▸ ${event.actor}${event.replayed === true ? " (replayed)" : ""}`],
+  invoke: (event) => [
+    `\n${bold(`▸ ${event.actor}`)}${event.replayed === true ? dim(" (replayed)") : ""}`,
+  ],
   activity: (event) => [`  ${event.detail}`],
-  retry: (event) => [`  ↻ retry #${event.attempt}`],
+  retry: (event) => [`  ${yellow(`↻ retry #${event.attempt}`)}`],
   complete: (event) => completeLines(event),
-  error: (event) => [`✗ ${errorMessage(event.error)}`],
+  error: (event) => [red(`✗ ${errorMessage(event.error)}`)],
   transition: () => [],
 };
 
@@ -458,18 +485,71 @@ export function renderLine(event: Machine.RunEvent): readonly string[] {
 }
 
 function completeLines(event: Extract<Machine.RunEvent, { type: "complete" }>): readonly string[] {
-  const duration = `${(event.durationMs / 1000).toFixed(1)}s`;
-  const lines = [`✓ ${event.outcome} · ${duration}`];
-  // JSON.stringify's lib types claim `string`, but a value of `unknown` output
-  // that's `undefined`/a function/a symbol makes it actually return `undefined`.
-  const pretty: string | undefined = JSON.stringify(event.output, null, 2);
+  const header = `${green(`✓ ${event.outcome}`)} ${dim(`· ${(event.durationMs / 1000).toFixed(1)}s`)}`;
+  const body = outputBody(event.output);
+  if (body.length <= OUTPUT_LINE_CAP) return [header, ...body];
+
+  return [header, ...body.slice(0, OUTPUT_LINE_CAP), `  ${dim("… (truncated, see --record)")}`];
+}
+
+/**
+ * A station output's field lines. The `outcome` field is dropped — the ✓
+ * header already carries it — and the rest renders as `key: value` fields,
+ * arrays as bullets, nested records indented: the shape a human reads, not
+ * the JSON the machine validated.
+ */
+function outputBody(output: unknown): readonly string[] {
+  if (output === undefined) return [];
+  if (isRecord(output)) {
+    const { outcome: _outcome, ...rest } = output;
+    return renderRecord(rest, "  ");
+  }
+  return renderValue(output, "  ");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function renderValue(value: unknown, indent: string): readonly string[] {
+  if (Array.isArray(value)) return renderArray(value, indent);
+  if (isRecord(value)) return renderRecord(value, indent);
+  return inlineText(value)
+    .split("\n")
+    .map((line) => `${indent}${line}`);
+}
+
+function renderRecord(value: Record<string, unknown>, indent: string): readonly string[] {
+  return Object.entries(value).flatMap(([key, item]) => renderField(key, item, indent));
+}
+
+function renderField(key: string, item: unknown, indent: string): readonly string[] {
+  const label = `${indent}${cyan(`${key}:`)}`;
+  if (isInline(item)) return [`${label} ${inlineText(item)}`];
+  return [label, ...renderValue(item, `${indent}  `)];
+}
+
+function renderArray(items: readonly unknown[], indent: string): readonly string[] {
+  if (items.length === 0) return [`${indent}${dim("(none)")}`];
+  return items.flatMap((item) => bulleted(item, indent));
+}
+
+function bulleted(item: unknown, indent: string): readonly string[] {
+  const [first = "", ...rest] = isInline(item) ? [inlineText(item)] : renderValue(item, "");
+  return [`${indent}- ${first}`, ...rest.map((line) => `${indent}  ${line}`)];
+}
+
+/** A value that fits after its label on one line: any non-container without a newline. */
+function isInline(item: unknown): boolean {
+  if (typeof item === "string") return !item.includes("\n");
+  return !Array.isArray(item) && !isRecord(item);
+}
+
+function inlineText(item: unknown): string {
+  if (typeof item === "string") return item;
+  // JSON.stringify's lib types claim `string`, but `undefined`/functions/symbols make it return `undefined`.
   // oxlint-disable-next-line typescript/no-unnecessary-condition -- see above; a real runtime case, not dead code
-  if (pretty === undefined) return lines;
-
-  const outputLines = pretty.split("\n").map((line) => `  ${line}`);
-  if (outputLines.length <= OUTPUT_LINE_CAP) return [...lines, ...outputLines];
-
-  return [...lines, ...outputLines.slice(0, OUTPUT_LINE_CAP), "  … (truncated, see --record)"];
+  return JSON.stringify(item) ?? String(item);
 }
 
 /** Wraps `text` in single quotes for a POSIX shell, escaping embedded single quotes. */

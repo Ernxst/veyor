@@ -88,13 +88,25 @@ function completeEvent(output: unknown): Machine.RunEvent {
   };
 }
 
+/** The renderer styles lines with ANSI for the pane's terminal; tests assert the readable text. */
+function stripAnsi(line: string): string {
+  // oxlint-disable-next-line no-control-regex -- deliberately matching ANSI escapes
+  return line.replaceAll(/\u001b\[\d+m/g, "");
+}
+
+function plain(lines: readonly string[]): readonly string[] {
+  return lines.map(stripAnsi);
+}
+
 describe("renderLine", () => {
   it("renders an invoke as its actor name, blank-line-led", () => {
-    expect(renderLine(invokeEvent())).toStrictEqual(["\n▸ worker"]);
+    expect(plain(renderLine(invokeEvent()))).toStrictEqual(["\n▸ worker"]);
   });
 
   it("suffixes a replayed invoke", () => {
-    expect(renderLine(invokeEvent({ replayed: true }))).toStrictEqual(["\n▸ worker (replayed)"]);
+    expect(plain(renderLine(invokeEvent({ replayed: true })))).toStrictEqual([
+      "\n▸ worker (replayed)",
+    ]);
   });
 
   it("renders activity as a plain indented line", () => {
@@ -102,27 +114,53 @@ describe("renderLine", () => {
   });
 
   it("renders a retry", () => {
-    expect(renderLine(retryEvent)).toStrictEqual(["  ↻ retry #2"]);
+    expect(plain(renderLine(retryEvent))).toStrictEqual(["  ↻ retry #2"]);
   });
 
   it("renders an error", () => {
-    expect(renderLine(errorEvent)).toStrictEqual(["✗ boom"]);
+    expect(plain(renderLine(errorEvent))).toStrictEqual(["✗ boom"]);
   });
 
   it("renders nothing for a transition", () => {
     expect(renderLine(transitionEvent)).toStrictEqual([]);
   });
 
-  it("renders a complete footer with pretty-printed output", () => {
-    const lines = renderLine(completeEvent({ ok: true }));
+  it("styles lines with ANSI for the pane's terminal", () => {
+    expect(renderLine(completeEvent({ ok: true }))[0]).toContain("[32m");
+  });
 
-    expect(lines[0]).toBe("✓ shipped · 1.5s");
-    expect(lines.slice(1)).toStrictEqual(["  {", '    "ok": true', "  }"]);
+  it("renders a complete footer with the output as readable fields, outcome elided", () => {
+    const lines = plain(
+      renderLine(
+        completeEvent({
+          outcome: "shipped",
+          summary: "Wrote the file.",
+          artifacts: [{ kind: "file", ref: "haiku.txt" }],
+          findings: [],
+        })
+      )
+    );
+
+    expect(lines).toStrictEqual([
+      "✓ shipped · 1.5s",
+      "  summary: Wrote the file.",
+      "  artifacts:",
+      "    - kind: file",
+      "      ref: haiku.txt",
+      "  findings:",
+      "    (none)",
+    ]);
+  });
+
+  it("renders multi-line strings as indented blocks", () => {
+    const lines = plain(renderLine(completeEvent({ notes: "one\ntwo" })));
+
+    expect(lines).toStrictEqual(["✓ shipped · 1.5s", "  notes:", "    one", "    two"]);
   });
 
   it("caps a large complete output at 40 lines with a truncation marker", () => {
     const bigOutput = { items: Array.from({ length: 60 }, (_, i) => `item-${i}`) };
-    const lines = renderLine(completeEvent(bigOutput));
+    const lines = plain(renderLine(completeEvent(bigOutput)));
 
     // 1 footer line + 40 output lines + 1 truncation marker
     expect(lines).toHaveLength(42);
