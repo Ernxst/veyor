@@ -3,7 +3,17 @@ import { Console, Effect, Option, type Cause, type Result } from "effect";
 import * as Schema from "effect/Schema";
 import { Command, Flag } from "effect/unstable/cli";
 import type { Assembly, VeyorConfig } from "../config.ts";
-import { herdrReporter } from "../herdr.ts";
+import {
+  autoRecordPath,
+  buildFloor,
+  ensureRecordDir,
+  floorEnv,
+  resolveResumeTarget,
+  runTimestamp,
+  socketFloorRunner,
+  type FloorView,
+} from "../floor.ts";
+import { herdrReporter, type HerdrReporter } from "../herdr.ts";
 import { UsageError, type BuiltArg } from "../lift.ts";
 import { readRecord, teeToRecord, timestampedEventLine } from "../record.ts";
 import type { ResolvedConfig } from "../resolved.ts";
@@ -43,7 +53,13 @@ export function makeRun(resolved: ResolvedConfig) {
         Flag.optional
       ),
       resume: Flag.string("resume").pipe(
-        Flag.withDescription("Resume a crashed/partial run from a record file written by --record"),
+        Flag.withDescription(
+          'Resume a crashed/partial run from a record file (or "last" for the newest auto-record)'
+        ),
+        Flag.optional
+      ),
+      noHerdr: Flag.boolean("no-herdr").pipe(
+        Flag.withDescription("Disable herdr pane reporting and the floor view"),
         Flag.optional
       ),
     },
@@ -92,7 +108,10 @@ function handleResume(target: {
 }): Effect.Effect<void> {
   const { config, machine, input, resolved, resumePath } = target;
   return Effect.gen(function* () {
-    const record = readRecord(resumePath, machine);
+    const resolvedPath = resolveResumeTarget(process.cwd(), resumePath);
+    if (Schema.is(UsageError)(resolvedPath)) return yield* usageFail([resolvedPath.message]);
+
+    const record = readRecord(resolvedPath, machine);
     if (Schema.is(UsageError)(record)) return yield* usageFail([record.message]);
 
     yield* runAndReport(config, machine, input, {
@@ -116,31 +135,136 @@ function runAndReport(
   return Effect.gen(function* () {
     const { resolved, context, replay } = target;
     const impl = implOf(resolved.assembly, input.seed);
+    const observers = yield* prepareObservers(machine, input, context);
+
+    yield* emitHeader(observers.jsonMode, machine, resolved.name, input.seed);
+
+    const startedAt = performance.now();
+    const outcome = yield* runImpl(impl, context, observers.tracked, replay);
+    const durationMs = performance.now() - startedAt;
+
+    observers.herdr?.settle();
+    observers.floor?.settle();
+    yield* emitFooterAndFinish(config, durationMs, outcome, observers);
+  });
+}
+
+interface RunObservers {
+  readonly tracked: Tracked;
+  readonly herdr: HerdrReporter | undefined;
+  readonly floor: FloorView | undefined;
+  readonly record: RecordTarget | undefined;
+  readonly jsonMode: boolean;
+}
+
+/** Wires up the run-level reporter, the floor view, and `--record`/auto-record into one fan-out observer. */
+function prepareObservers(
+  machine: Machine.Any,
+  input: RunInput,
+  context: unknown
+): Effect.Effect<RunObservers> {
+  return Effect.gen(function* () {
     const jsonMode = flagValue(input.json) === true;
-    const recordPath = flagValue(input.record);
-    const observer =
-      typeof recordPath === "string"
-        ? teeToRecord(recordPath, machine, context, observerOf(input.json, input.quiet))
-        : observerOf(input.json, input.quiet);
+    const noHerdr = flagValue(input.noHerdr) === true;
+    const cwd = process.cwd();
+    const timestamp = runTimestamp();
+
+    const herdr = noHerdr ? undefined : herdrReporter();
+    const floor = yield* floorIfActive(machine, cwd, timestamp, !noHerdr && !jsonMode);
+    const record = yield* recordIfNeeded(cwd, timestamp, flagValue(input.record), floor);
+
+    const observer = observerFor(machine, context, input, record);
     const tracked = withHeartbeat(jsonMode, observer);
-    const herdr = herdrReporter();
-    const trackedWithHerdr: Tracked = {
+    const fannedOut: Tracked = {
       observer: (event) => {
         herdr?.observe(event);
+        floor?.observe(event);
         tracked.observer(event);
       },
       stop: tracked.stop,
     };
 
-    yield* emitHeader(jsonMode, machine, resolved.name, input.seed);
-
-    const startedAt = performance.now();
-    const outcome = yield* runImpl(impl, context, trackedWithHerdr, replay);
-    const durationMs = performance.now() - startedAt;
-
-    herdr?.settle();
-    yield* emitFooterAndFinish(config, jsonMode, durationMs, outcome);
+    return { tracked: fannedOut, herdr, floor, record, jsonMode };
   });
+}
+
+/**
+ * Builds the floor view when its full activation gate holds: `--no-herdr`
+ * and `--json` weren't passed, herdr's pane env (including `HERDR_TAB_ID`)
+ * is present, and this process's stderr is an actual terminal — a floor
+ * view nobody can look at (piped output, a non-interactive embedder) is
+ * just noise. The run-level reporter (`herdr.ts`) has no such gate beyond
+ * `--no-herdr`; it's invisible to callers either way, so it stays active
+ * whenever the herdr env is present.
+ */
+function floorIfActive(
+  machine: Machine.Any,
+  cwd: string,
+  timestamp: string,
+  flagsAllow: boolean
+): Effect.Effect<FloorView | undefined> {
+  // @effect-diagnostics-next-line asyncFunction:off -- bridges buildFloor's Promise-based herdr socket calls
+  return Effect.promise(async () => {
+    if (!flagsAllow) return undefined;
+    const env = process.stderr.isTTY === true ? floorEnv() : undefined;
+    if (env === undefined) return undefined;
+
+    return buildFloor({
+      machine,
+      cwd,
+      timestamp,
+      tabId: env.tabId,
+      runner: socketFloorRunner(env),
+      ownPaneId: env.paneId,
+      // @effect-diagnostics-next-line globalConsole:off -- the floor view's one-line cap notice, on stderr
+      warn: (line) => console.error(line),
+    });
+  });
+}
+
+interface RecordTarget {
+  readonly path: string;
+  /** Whether this path was chosen automatically (floor view active, no `--record`) rather than passed explicitly. */
+  readonly auto: boolean;
+}
+
+/** The record path to tee events through: `--record`'s value, else an auto-record path while the floor view is active, else none. */
+function recordTargetOf(
+  cwd: string,
+  timestamp: string,
+  explicit: unknown,
+  floor: FloorView | undefined
+): RecordTarget | undefined {
+  if (typeof explicit === "string") return { path: explicit, auto: false };
+  if (floor === undefined) return undefined;
+  return { path: autoRecordPath(cwd, timestamp), auto: true };
+}
+
+/** Resolves the record target and, when it's freshly auto-chosen, prepares its directory and announces it. */
+function recordIfNeeded(
+  cwd: string,
+  timestamp: string,
+  explicit: unknown,
+  floor: FloorView | undefined
+): Effect.Effect<RecordTarget | undefined> {
+  return Effect.gen(function* () {
+    const record = recordTargetOf(cwd, timestamp, explicit, floor);
+    if (record === undefined) return undefined;
+
+    ensureRecordDir(record.path);
+    if (record.auto) yield* Console.error(`record: ${record.path}`);
+    return record;
+  });
+}
+
+function observerFor(
+  machine: Machine.Any,
+  context: unknown,
+  input: RunInput,
+  record: RecordTarget | undefined
+): (event: Machine.RunEvent) => void {
+  const base = observerOf(input.json, input.quiet);
+  return record === undefined ? base : teeToRecord(record.path, machine, context, base);
 }
 
 function emitHeader(
@@ -171,13 +295,16 @@ function runImpl(
 
 function emitFooterAndFinish(
   config: VeyorConfig,
-  jsonMode: boolean,
   durationMs: number,
-  outcome: Result.Result<Machine.Result<unknown, string>, Cause.UnknownError>
+  outcome: Result.Result<Machine.Result<unknown, string>, Cause.UnknownError>,
+  observers: Pick<RunObservers, "jsonMode" | "record">
 ): Effect.Effect<void> {
+  const { jsonMode, record } = observers;
   return Effect.gen(function* () {
     if (outcome._tag === "Failure") {
       if (!jsonMode) yield* Console.error(footerLine(durationMs));
+      const hint = resumeHint(record);
+      if (hint !== undefined) yield* Console.error(hint);
       return yield* usageFail([`run failed: ${errorMessage(outcome.failure.cause)}`]);
     }
 
@@ -185,6 +312,12 @@ function emitFooterAndFinish(
 
     yield* report(config, outcome.success);
   });
+}
+
+/** `resume: veyor run --resume <path|last> ...` — printed once, only when a run failed and a record exists to resume from. */
+function resumeHint(record: RecordTarget | undefined): string | undefined {
+  if (record === undefined) return undefined;
+  return `resume: veyor run --resume ${record.auto ? "last" : record.path} ...`;
 }
 
 /** `▶ <machine id> · assembly <name>[ · seed <n>]` — printed once before the run starts. */
